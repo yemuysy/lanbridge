@@ -650,13 +650,54 @@ mod tests {
         let host = w.url.strip_prefix("http://").unwrap();
         let mut c = TcpStream::connect(host).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        write!(c,"{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nAuthorization: Bearer {token}\r\n{headers}Content-Length: {}\r\n\r\n",body.len()).unwrap();
-        c.write_all(body).unwrap();
-        let mut out = vec![];
-        c.read_to_end(&mut out).unwrap();
-        let idx = out.windows(4).position(|p| p == b"\r\n\r\n").unwrap() + 4;
-        let code = std::str::from_utf8(&out[9..12]).unwrap().parse().unwrap();
-        (code, out[idx..].to_vec())
+        // A rejected request can be answered before the server reads the body.
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nAuthorization: Bearer {token}\r\n{headers}Content-Length: {}\r\n\r\n",body.len()).into_bytes();
+        req.extend_from_slice(body);
+        c.write_all(&req).unwrap();
+        read_response(c).unwrap()
+    }
+
+    // All endpoints exercised here send fixed-length responses. Do not wait
+    // for TCP shutdown once the entire HTTP message has arrived.
+    fn read_response(stream: impl Read) -> std::io::Result<(u16, Vec<u8>)> {
+        use std::io::{BufRead, BufReader, Error, ErrorKind};
+        let invalid = || Error::from(ErrorKind::InvalidData);
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let code = line
+            .strip_prefix("HTTP/1.1 ")
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(invalid)?;
+        let mut size = None;
+        loop {
+            line.clear();
+            reader.read_line(&mut line)?;
+            if line == "\r\n" {
+                break;
+            }
+            let (name, value) = line.split_once(':').ok_or_else(invalid)?;
+            if name.eq_ignore_ascii_case("content-length") {
+                if size.is_some() {
+                    return Err(invalid());
+                }
+                size = Some(value.trim().parse::<usize>().map_err(|_| invalid())?);
+            }
+        }
+        let mut body = vec![0; size.filter(|n| *n <= MAX_FILE).ok_or_else(invalid)?];
+        reader.read_exact(&mut body)?;
+        Ok((code, body))
+    }
+
+    #[test]
+    fn response_requires_complete_headers_and_body() {
+        let sample = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\n{}";
+        for n in 0..sample.len() {
+            assert!(read_response(&sample[..n]).is_err(), "prefix {n}");
+        }
+        assert_eq!(read_response(&sample[..]).unwrap(), (403, b"{}".to_vec()));
+        assert!(read_response(&b"HTTP/1.1 403 Forbidden\r\n\r\n{}"[..]).is_err());
     }
     fn pair(w: &Welcome) -> String {
         let (code, v) = request(
