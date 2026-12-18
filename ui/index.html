@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer"><link rel="icon" href="data:,">
+<title>LanBridge</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="messages.js"></script><script defer src="digest.js"></script><script defer src="app.js"></script>
+</head>
+<body>
+<aside id="sidebar">
+ <div class="brand"><i class="logo" data-icon="bridge"></i>LanBridge</div>
+ <nav>
+  <h3 data-t="space"></h3>
+  <button class="host selected" id="connectView"><i data-icon="signal"></i><span data-t="connection"></span></button>
+  <button class="host" id="transferView" disabled><i data-icon="tray"></i><span data-t="transfers"></span></button>
+  <h3 data-t="device"></h3>
+  <div class="peer"><i data-icon="device"></i><div><strong id="peer"></strong><p id="peerState"></p></div></div>
+ </nav>
+ <footer>
+  <label for="lang"><i data-icon="globe"></i><span data-t="language"></span></label>
+  <select id="lang"><option value="auto" data-t="auto"></option><option value="zh">简体中文</option><option value="en">English</option></select>
+  <div class="version"><span>LanBridge</span><span>0.1.0</span></div>
+ </footer>
+</aside>
+<main>
+ <header>
+  <div class="intro"><button id="collapse" aria-controls="sidebar" aria-expanded="true"><i data-icon="sidebar"></i></button><h1 id="title"></h1></div>
+  <div class="actions"><span id="time"></span><button id="stop" class="plain" hidden><i data-icon="power"></i><span data-t="stop"></span></button></div>
+ </header>
+ <div id="notice" role="status" hidden></div>
+ <section id="start" class="center" hidden>
+  <div class="setup">
+   <svg class="devices" viewBox="0 0 316 138" aria-hidden="true">
+    <defs>
+     <linearGradient id="m" x1="0" y1="0" x2="0.9" y2="1"><stop stop-color="#69D3FA"/><stop offset=".68" stop-color="#307CF1"/><stop offset="1" stop-color="#5150CE"/></linearGradient>
+     <linearGradient id="p" x1="0" y1="1" x2=".96" y2=".2"><stop stop-color="#24ADCD"/><stop offset=".88" stop-color="#61EDD1"/></linearGradient>
+    </defs>
+    <g stroke="none">
+     <rect x="24" y="20" width="145" height="94" rx="10" fill="#26394e"/>
+     <rect x="29" y="25" width="135" height="84" rx="6" fill="url(#m)"/>
+     <path d="M29 95Q53 46 99 58t65-18v63a6 6 0 0 1-6 6H35a6 6 0 0 1-6-6Z" fill="#214BC0" opacity=".38"/>
+     <path d="M11 113h171q0 8-11 8H22q-11 0-11-8Z" fill="#aabacc"/>
+     <rect x="236" y="15" width="58" height="106" rx="13" fill="#26394e"/>
+     <rect x="240" y="19" width="50" height="98" rx="10" fill="url(#p)"/>
+     <rect x="255" y="23" width="19" height="5" rx="3" fill="#243647"/>
+     <rect x="255" y="110" width="19" height="2.5" rx="2" fill="#fff"/>
+    </g>
+    <path d="M184 58h37l-9-9m9 29h-37l9 9" stroke="var(--accent)" stroke-width="4.4"/>
+   </svg>
+   <h2 data-t="welcome"></h2><p data-t="intro"></p>
+   <div class="chooser"><label for="ip" data-t="address"></label>
+    <div><select id="ip"></select><button id="rescan" class="plain"><i data-icon="refresh"></i></button></div>
+   </div>
+   <p id="networkNote"></p>
+   <button class="primary big" id="startBtn"><i data-icon="signal"></i><span data-t="start"></span></button>
+   <p class="security"><i data-icon="info"></i><span data-t="warning"></span></p>
+  </div>
+ </section>
+ <section id="wait" hidden class="center">
+  <div class="setup">
+   <canvas id="qr" width="240" height="240" role="img"></canvas>
+   <h2 data-t="scan"></h2><p data-t="guide"></p>
+   <div class="url"><a id="url"></a><button class="plain" id="copyUrl"><i data-icon="copy"></i><span data-t="copy"></span></button></div>
+   <p data-t="pin"></p><strong id="pin"></strong>
+   <p data-t="pinHelp"></p>
+  </div>
+ </section>
+ <section id="join" class="center" hidden>
+  <form class="setup" id="pair">
+   <div class="logo hero"><i data-icon="bridge"></i></div>
+   <h2 data-t="pair"></h2><p data-t="codeHint"></p>
+   <input id="code" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" required placeholder="000000">
+   <button class="primary big" id="pairBtn" data-t="connect"></button>
+   <p class="security" data-t="warning"></p>
+  </form>
+ </section>
+ <section id="connected" class="center" hidden>
+  <div class="setup">
+    <div class="logo hero"><i data-icon="signal"></i></div>
+    <h2 data-t="paired"></h2><p id="connectedPeer"></p>
+    <button class="primary big" id="showTransfer" data-t="transfers"></button>
+    <p class="security" data-t="warning"></p>
+  </div>
+ </section>
+ <section id="exchange" hidden>
+  <div class="composer">
+   <button id="file" class="primary"><i data-icon="file"></i><span data-t="sendFile"></span></button>
+   <button id="text" class="plain"><i data-icon="text"></i><span data-t="sendText"></span></button>
+   <input type="file" id="pick" hidden>
+   <p data-t="limit"></p>
+  </div>
+  <div class="progress" id="progress" hidden><progress max="100" id="bar"></progress><span id="percent"></span><button id="cancelJob" data-t="cancel"></button></div>
+  <div class="toolbar"><div id="tabs"><button id="inbox"></button><button id="outbox"></button></div><span id="capacity"></span></div>
+  <div id="scroll">
+   <ul id="list"></ul>
+   <div id="empty"><i data-icon="tray"></i><h2 id="nothing"></h2><p id="emptyHint"></p></div>
+  </div>
+  <div class="bottom"><i data-icon="info"></i><span data-t="temporary"></span></div>
+ </section>
+</main>
+<dialog id="editor">
+ <h2 id="editorTitle"></h2><textarea id="message" rows="6" spellcheck="false" maxlength="32768"></textarea>
+ <div class="actions"><button id="cancelText" class="plain"></button><button id="send" class="primary"></button></div>
+</dialog>
+<dialog id="confirm">
+ <h2 id="confirmTitle"></h2><p id="confirmNote"></p>
+ <div class="actions"><button class="plain" id="cancelStop" data-t="cancel"></button><button class="primary" id="end"></button></div>
+</dialog>
+<dialog id="detail">
+ <h2 id="filename"></h2><p data-t="hashLabel"></p><code id="hash"></code>
+ <div class="actions"><button class="plain" id="close" data-t="close"></button><button class="primary" id="copyHash" data-t="copy"></button></div>
+</dialog>
+</body></html>

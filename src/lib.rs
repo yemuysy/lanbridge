@@ -1,0 +1,731 @@
+use axum::{
+    body::Bytes,
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State},
+    http::{HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use if_addrs::IfAddr;
+use qrcodegen::{QrCode, QrCodeEcc};
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Write},
+    net::{Ipv4Addr, SocketAddr},
+    path::Path as FilePath,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    net::TcpListener,
+    sync::{watch, Semaphore},
+};
+pub type Result<T> = std::result::Result<T, &'static str>;
+const MAX_FILE: usize = 64 * 1024 * 1024;
+const MAX_TOTAL: usize = 2 * MAX_FILE;
+const MAX_TEXT: usize = 32 * 1024;
+const LIFE: Duration = Duration::from_secs(1800);
+const PAIR_TIME: Duration = Duration::from_secs(300);
+
+#[derive(Clone, Serialize, Debug)]
+pub struct Network {
+    pub ip: Ipv4Addr,
+    pub name: String,
+    #[serde(skip)]
+    mask: Ipv4Addr,
+}
+pub fn networks() -> Result<Vec<Network>> {
+    let mut rows = Vec::new();
+    for nic in if_addrs::get_if_addrs().map_err(|_| "noNetwork")? {
+        if let IfAddr::V4(a) = nic.addr {
+            if a.ip.is_private() && !a.netmask.is_unspecified() {
+                rows.push(Network {
+                    ip: a.ip,
+                    name: nic.name,
+                    mask: a.netmask,
+                });
+            }
+        }
+    }
+    rows.sort_by_key(|r| (r.ip.octets()[0] != 192, r.ip));
+    rows.dedup_by_key(|r| r.ip);
+    rows.push(Network {
+        ip: Ipv4Addr::LOCALHOST,
+        mask: Ipv4Addr::new(255, 255, 255, 255),
+        name: "loopback".into(),
+    });
+    Ok(rows)
+}
+#[derive(Clone, Serialize, Debug)]
+pub struct Item {
+    pub id: u64,
+    pub file: bool,
+    pub name: String,
+    pub size: usize,
+    pub digest: String,
+    pub guest: bool,
+}
+struct Entry {
+    meta: Item,
+    content: Bytes,
+}
+struct Peer {
+    ip: Ipv4Addr,
+    token: String,
+}
+struct Room {
+    started: Instant,
+    code: String,
+    peer: Option<Peer>,
+    failed: u8,
+    entries: Vec<Entry>,
+    seq: u64,
+    open: bool,
+}
+impl Room {
+    fn valid(&self) -> bool {
+        self.open && self.started.elapsed() < if self.peer.is_some() { LIFE } else { PAIR_TIME }
+    }
+    fn add(
+        &mut self,
+        file: bool,
+        name: String,
+        data: Bytes,
+        guest: bool,
+        hash: String,
+    ) -> Result<Item> {
+        if !self.valid() || self.peer.is_none() {
+            return Err("disconnected");
+        }
+        if data.len() > MAX_FILE || (!file && data.len() > MAX_TEXT) {
+            return Err("size");
+        }
+        if !file
+            && (std::str::from_utf8(&data)
+                .map_err(|_| "invalid")?
+                .trim()
+                .is_empty())
+        {
+            return Err("invalid");
+        }
+        if file && !filename_ok(&name) {
+            return Err("filename");
+        }
+        if self.entries.len() >= 40
+            || self.entries.iter().map(|e| e.meta.size).sum::<usize>() + data.len() > MAX_TOTAL
+        {
+            return Err("full");
+        }
+        self.seq += 1;
+        let meta = Item {
+            id: self.seq,
+            file,
+            name,
+            size: data.len(),
+            digest: hash,
+            guest,
+        };
+        self.entries.push(Entry {
+            meta: meta.clone(),
+            content: data,
+        });
+        Ok(meta)
+    }
+    fn snapshot(&self) -> View {
+        View {
+            connected: self.peer.is_some(),
+            peer: self.peer.as_ref().map(|p| p.ip.to_string()),
+            remaining: (if self.peer.is_some() { LIFE } else { PAIR_TIME })
+                .saturating_sub(self.started.elapsed())
+                .as_secs(),
+            items: self.entries.iter().rev().map(|e| e.meta.clone()).collect(),
+        }
+    }
+}
+#[derive(Serialize, Debug)]
+pub struct View {
+    pub connected: bool,
+    pub peer: Option<String>,
+    pub remaining: u64,
+    pub items: Vec<Item>,
+}
+#[derive(Serialize)]
+pub struct Welcome {
+    pub url: String,
+    pub pin: String,
+    pub qr: Vec<String>,
+}
+#[derive(Clone)]
+pub struct Session {
+    room: Arc<Mutex<Room>>,
+    net: Network,
+    host: String,
+    stop: watch::Sender<bool>,
+    uploads: Arc<Semaphore>,
+}
+fn hex(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn digest(data: &[u8]) -> String {
+    hex(&Sha256::digest(data))
+}
+fn filename_ok(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 240
+        || name.trim() != name
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.chars().any(|c| {
+            c.is_control()
+                || "\\/:*?\"<>|".contains(c)
+                || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        })
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON" | "NUL" | "AUX" | "PRN" | "CONIN$" | "CONOUT$"
+    ) && !(stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.ends_with(|c: char| c.is_ascii_digit()))
+}
+fn qr_rows(url: &str) -> Result<Vec<String>> {
+    let q = QrCode::encode_text(url, QrCodeEcc::Medium).map_err(|_| "failed")?;
+    Ok((0..q.size())
+        .map(|y| {
+            (0..q.size())
+                .map(|x| if q.get_module(x, y) { '1' } else { '0' })
+                .collect()
+        })
+        .collect())
+}
+impl Session {
+    pub async fn begin(ip: Ipv4Addr) -> Result<(Self, Welcome)> {
+        let net = networks()?
+            .into_iter()
+            .find(|n| n.ip == ip)
+            .ok_or("noNetwork")?;
+        let listener = TcpListener::bind((ip, 0)).await.map_err(|_| "bind")?;
+        let host = listener.local_addr().map_err(|_| "bind")?.to_string();
+        let url = format!("http://{host}");
+        let pin = format!("{:06}", rand::rng().random_range(0..1_000_000u32));
+        let qr = qr_rows(&format!("{url}/#{pin}"))?;
+        let (stop, mut quit) = watch::channel(false);
+        let s = Self {
+            net,
+            host,
+            stop,
+            uploads: Arc::new(Semaphore::new(1)),
+            room: Arc::new(Mutex::new(Room {
+                started: Instant::now(),
+                code: pin.clone(),
+                peer: None,
+                failed: 0,
+                entries: vec![],
+                seq: 0,
+                open: true,
+            })),
+        };
+        let app = router(s.clone());
+        let watch_session = s.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    _=quit.changed()=>break,
+                    _=tick.tick()=>{if watch_session.view().is_err(){break;}}
+                }
+            }
+            watch_session.end();
+        });
+        let mut closed = s.stop.subscribe();
+        let handle = s.clone();
+        tokio::spawn(async move {
+            let server = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            );
+            tokio::select! {_=server.into_future()=>(),_=closed.changed()=>()}
+            handle.end();
+        });
+        Ok((s, Welcome { url, pin, qr }))
+    }
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Room>> {
+        let r = self.room.lock().map_err(|_| "failed")?;
+        if !r.valid() {
+            return Err("disconnected");
+        }
+        Ok(r)
+    }
+    pub fn end(&self) {
+        if let Ok(mut r) = self.room.lock() {
+            r.open = false;
+            r.peer = None;
+            r.entries.clear();
+            r.code.clear();
+        }
+        self.stop.send_replace(true);
+    }
+    pub fn view(&self) -> Result<View> {
+        Ok(self.lock()?.snapshot())
+    }
+    pub fn send_text(&self, text: String) -> Result<Item> {
+        if text.len() > MAX_TEXT {
+            return Err("size");
+        }
+        let hash = digest(text.as_bytes());
+        self.lock()?
+            .add(false, String::new(), Bytes::from(text), false, hash)
+    }
+    pub fn send_file(&self, p: &FilePath) -> Result<Item> {
+        let meta = p.symlink_metadata().map_err(|_| "read")?;
+        if !meta.is_file() || meta.len() > MAX_FILE as u64 {
+            return Err("size");
+        }
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("filename")?
+            .to_owned();
+        let mut bytes = Vec::new();
+        std::fs::File::open(p)
+            .map_err(|_| "read")?
+            .take(MAX_FILE as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "read")?;
+        let hash = digest(&bytes);
+        self.lock()?.add(true, name, bytes.into(), false, hash)
+    }
+    pub fn read(&self, id: u64) -> Result<(Item, Bytes)> {
+        let r = self.lock()?;
+        let entry = r
+            .entries
+            .iter()
+            .find(|e| e.meta.id == id)
+            .ok_or("removed")?;
+        Ok((entry.meta.clone(), entry.content.clone()))
+    }
+    pub fn save(&self, id: u64, p: &FilePath) -> Result<()> {
+        let (meta, data) = self.read(id)?;
+        if !meta.file || !meta.guest {
+            return Err("invalid");
+        }
+        if p.exists() {
+            return Err("exists");
+        }
+        if digest(&data) != meta.digest {
+            return Err("hash");
+        }
+        let mut tmp =
+            tempfile::NamedTempFile::new_in(p.parent().ok_or("write")?).map_err(|_| "write")?;
+        tmp.write_all(&data)
+            .and_then(|_| tmp.as_file().sync_all())
+            .map_err(|_| "write")?;
+        self.read(id)?;
+        tmp.persist_noclobber(p).map_err(|_| "write")?;
+        Ok(())
+    }
+    pub fn remove(&self, id: u64) -> Result<()> {
+        self.lock()?.entries.retain(|e| e.meta.id != id);
+        Ok(())
+    }
+}
+use std::future::IntoFuture;
+#[derive(Deserialize)]
+struct Join {
+    pin: String,
+}
+fn failure(status: StatusCode, k: &str) -> Response {
+    (status, Json(json!({"error":k}))).into_response()
+}
+fn fail(k: &str) -> Response {
+    failure(StatusCode::BAD_REQUEST, k)
+}
+fn peer(req: &Request) -> Option<Ipv4Addr> {
+    match req.extensions().get::<ConnectInfo<SocketAddr>>()?.0 {
+        SocketAddr::V4(addr) => Some(*addr.ip()),
+        _ => None,
+    }
+}
+fn header<'a>(h: &'a HeaderMap, key: &str) -> &'a str {
+    h.get(key).and_then(|s| s.to_str().ok()).unwrap_or("")
+}
+async fn guard(State(s): State<Session>, req: Request, next: Next) -> Response {
+    let Some(ip) = peer(&req) else {
+        return fail("invalid");
+    };
+    let mask = u32::from(s.net.mask);
+    let path = req.uri().path();
+    let origin = header(req.headers(), "origin");
+    let permitted = u32::from(ip) & mask == u32::from(s.net.ip) & mask
+        && header(req.headers(), "host") == s.host
+        && (origin.is_empty() || origin == format!("http://{}", s.host));
+    if !permitted {
+        return failure(StatusCode::FORBIDDEN, "blocked");
+    }
+    let protected = !matches!(
+        path,
+        "/" | "/join" | "/style.css" | "/messages.js" | "/app.js" | "/digest.js"
+    );
+    {
+        let Ok(room) = s.lock() else {
+            return failure(StatusCode::GONE, "disconnected");
+        };
+        if protected
+            && !room.peer.as_ref().is_some_and(|p| {
+                p.ip == ip
+                    && header(req.headers(), "authorization").strip_prefix("Bearer ")
+                        == Some(p.token.as_str())
+            })
+        {
+            return failure(StatusCode::UNAUTHORIZED, "disconnected");
+        }
+    }
+    let _permit = if path == "/upload" {
+        match s.uploads.try_acquire() {
+            Ok(p) => Some(p),
+            Err(_) => return fail("busy"),
+        }
+    } else {
+        None
+    };
+    let mut res = match tokio::time::timeout(Duration::from_secs(180), next.run(req)).await {
+        Ok(r) => r,
+        Err(_) => return fail("timeout"),
+    };
+    let h = res.headers_mut();
+    h.insert("cache-control", "no-store".parse().unwrap());
+    h.insert("x-content-type-options", "nosniff".parse().unwrap());
+    h.insert("referrer-policy", "no-referrer".parse().unwrap());
+    h.insert("content-security-policy","default-src 'self'; img-src 'self' data:; connect-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'".parse().unwrap());
+    res
+}
+async fn join(
+    State(s): State<Session>,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    Json(input): Json<Join>,
+) -> Response {
+    let Ok(mut r) = s.lock() else {
+        return fail("disconnected");
+    };
+    if r.peer.is_some() {
+        return fail("occupied");
+    }
+    if r.code != input.pin {
+        r.failed += 1;
+        if r.failed >= 5 {
+            r.open = false;
+            return fail("locked");
+        }
+        return fail("wrongPin");
+    }
+    let SocketAddr::V4(addr) = remote else {
+        return fail("invalid");
+    };
+    let token = hex(&rand::random::<[u8; 32]>());
+    r.peer = Some(Peer {
+        ip: *addr.ip(),
+        token: token.clone(),
+    });
+    r.code.clear();
+    r.started = Instant::now();
+    Json(json!({"token":token})).into_response()
+}
+async fn upload(State(s): State<Session>, headers: HeaderMap, bytes: Bytes) -> Response {
+    let file = match header(&headers, "x-kind") {
+        "file" => true,
+        "text" => false,
+        _ => return fail("invalid"),
+    };
+    let name = if file {
+        match percent_encoding::percent_decode_str(header(&headers, "x-name")).decode_utf8() {
+            Ok(n) => n.into_owned(),
+            Err(_) => return fail("filename"),
+        }
+    } else {
+        String::new()
+    };
+    let expected = header(&headers, "x-digest").to_owned();
+    let Ok((bytes, hash)) = tokio::task::spawn_blocking(move || {
+        let h = digest(&bytes);
+        (bytes, h)
+    })
+    .await
+    else {
+        return fail("failed");
+    };
+    if expected != hash {
+        return fail("hash");
+    }
+    let Ok(mut room) = s.lock() else {
+        return fail("disconnected");
+    };
+    match room.add(file, name, bytes, true, hash) {
+        Ok(meta) => Json(meta).into_response(),
+        Err(k) => fail(k),
+    }
+}
+async fn download(State(s): State<Session>, Path(id): Path<u64>) -> Response {
+    match s.read(id) {
+        Ok((meta, data)) if !meta.guest => (
+            [
+                ("content-type", "application/octet-stream"),
+                ("content-disposition", "attachment"),
+            ],
+            data,
+        )
+            .into_response(),
+        _ => failure(StatusCode::NOT_FOUND, "removed"),
+    }
+}
+fn router(s: Session) -> Router {
+    Router::new()
+        .route(
+            "/",
+            get(|| async { Html(include_str!("../ui/index.html")) }),
+        )
+        .route(
+            "/style.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css; charset=utf-8")],
+                    include_str!("../ui/style.css"),
+                )
+            }),
+        )
+        .route(
+            "/messages.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../ui/messages.js"),
+                )
+            }),
+        )
+        .route(
+            "/digest.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../ui/digest.js"),
+                )
+            }),
+        )
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../ui/app.js"),
+                )
+            }),
+        )
+        .route("/join", post(join).layer(DefaultBodyLimit::max(512)))
+        .route(
+            "/upload",
+            post(upload).layer(DefaultBodyLimit::max(MAX_FILE)),
+        )
+        .route("/data/{id}", get(download))
+        .route(
+            "/items",
+            get(|State(s): State<Session>| async move {
+                match s.view() {
+                    Ok(v) => Json(v).into_response(),
+                    Err(k) => fail(k),
+                }
+            }),
+        )
+        .route(
+            "/leave",
+            post(|State(s): State<Session>| async move {
+                s.end();
+                StatusCode::NO_CONTENT
+            }),
+        )
+        .layer(middleware::from_fn_with_state(s.clone(), guard))
+        .with_state(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use std::net::TcpStream;
+    async fn local() -> (Session, Welcome) {
+        Session::begin(Ipv4Addr::LOCALHOST).await.unwrap()
+    }
+    fn request(
+        w: &Welcome,
+        method: &str,
+        path: &str,
+        token: &str,
+        headers: &str,
+        body: &[u8],
+    ) -> (u16, Vec<u8>) {
+        let host = w.url.strip_prefix("http://").unwrap();
+        let mut c = TcpStream::connect(host).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(c,"{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nAuthorization: Bearer {token}\r\n{headers}Content-Length: {}\r\n\r\n",body.len()).unwrap();
+        c.write_all(body).unwrap();
+        let mut out = vec![];
+        c.read_to_end(&mut out).unwrap();
+        let idx = out.windows(4).position(|p| p == b"\r\n\r\n").unwrap() + 4;
+        let code = std::str::from_utf8(&out[9..12]).unwrap().parse().unwrap();
+        (code, out[idx..].to_vec())
+    }
+    fn pair(w: &Welcome) -> String {
+        let (code, v) = request(
+            w,
+            "POST",
+            "/join",
+            "",
+            "",
+            json!({"pin":w.pin}).to_string().as_bytes(),
+        );
+        assert_eq!(code, 200);
+        serde_json::from_slice::<Value>(&v).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+    #[test]
+    fn filenames() {
+        for v in [
+            "",
+            ".env",
+            "..",
+            "../abc",
+            "tmp\\test",
+            "NUL.txt",
+            "c:test",
+            "COM1.log",
+            "a\u{202e}txt",
+            "file.",
+        ] {
+            assert!(!filename_ok(v), "{v}")
+        }
+        assert!(filename_ok("测试文件 1.txt"));
+    }
+    #[test]
+    fn known_hash() {
+        assert_eq!(
+            digest(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auth() {
+        let (s, w) = local().await;
+        assert_eq!(request(&w, "GET", "/items", "", "", b"").0, 401);
+        assert_eq!(
+            request(&w, "POST", "/join", "", "Origin: http://invalid\r\n", b"{}").0,
+            403
+        );
+        let t = pair(&w);
+        assert_eq!(request(&w, "GET", "/items", &t, "", b"").0, 200);
+        assert_eq!(request(&w, "GET", "/items", "bad", "", b"").0, 401);
+        assert_eq!(
+            request(
+                &w,
+                "POST",
+                "/join",
+                "",
+                "",
+                json!({"pin":w.pin}).to_string().as_bytes()
+            )
+            .0,
+            400
+        );
+        s.end();
+        assert!(s.view().is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(TcpStream::connect(w.url.strip_prefix("http://").unwrap()).is_err());
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lockout() {
+        let (s, w) = local().await;
+        for _ in 0..5 {
+            assert_eq!(
+                request(&w, "POST", "/join", "", "", br#"{"pin":"bad"}"#).0,
+                400
+            );
+        }
+        assert!(!s.room.lock().unwrap().valid());
+        s.end();
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn file_roundtrip() {
+        let (s, w) = local().await;
+        let t = pair(&w);
+        let bytes = (0u8..=255).cycle().take(1048576).collect::<Vec<_>>();
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("sample.bin");
+        std::fs::write(&src, &bytes).unwrap();
+        let m = s.send_file(&src).unwrap();
+        let (status, received) = request(&w, "GET", &format!("/data/{}", m.id), &t, "", b"");
+        assert_eq!(status, 200);
+        assert_eq!(digest(&received), m.digest);
+        let h = format!(
+            "X-Kind: file\r\nX-Name: %E6%B5%8B%E8%AF%95.bin\r\nX-Digest: {}\r\n",
+            m.digest
+        );
+        let (status, _) = request(&w, "POST", "/upload", &t, &h, &bytes);
+        assert_eq!(status, 200);
+        let v = s.view().unwrap();
+        let x = &v.items[0];
+        assert_eq!(x.name, "测试.bin");
+        assert!(x.guest);
+        assert_eq!(s.save(x.id, &src), Err("exists"));
+        let dst = dir.path().join(&x.name);
+        s.save(x.id, &dst).unwrap();
+        assert_eq!(std::fs::read(dst).unwrap(), bytes);
+        s.remove(m.id).unwrap();
+        assert_eq!(
+            request(&w, "GET", &format!("/data/{}", m.id), &t, "", b"").0,
+            404
+        );
+        s.end();
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn text_and_limits() {
+        let (s, w) = local().await;
+        assert_eq!(s.send_text("before".into()).unwrap_err(), "disconnected");
+        let t = pair(&w);
+        let text = "中英文 Hello 🌏";
+        let m = s.send_text(text.into()).unwrap();
+        let (_, bytes) = request(&w, "GET", &format!("/data/{}", m.id), &t, "", b"");
+        assert_eq!(bytes, text.as_bytes());
+        let h = format!("X-Kind: text\r\nX-Digest: {}\r\n", m.digest);
+        assert_eq!(request(&w, "POST", "/upload", &t, &h, b"corrupt").0, 400);
+        assert_eq!(request(&w, "POST", "/upload", &t, &h, &bytes).0, 200);
+        assert_eq!(s.read(2).unwrap().1.as_ref(), bytes.as_slice());
+        assert_eq!(s.send_text("a".repeat(MAX_TEXT + 1)).unwrap_err(), "size");
+        for _ in 2..40 {
+            s.send_text("a".into()).unwrap();
+        }
+        assert_eq!(s.send_text("limit".into()).unwrap_err(), "full");
+        s.end();
+    }
+    #[tokio::test]
+    async fn expiry() {
+        let (s, _) = local().await;
+        s.room.lock().unwrap().started = Instant::now() - PAIR_TIME;
+        assert!(s.view().is_err());
+        s.end();
+    }
+    #[tokio::test]
+    async fn no_wildcard() {
+        assert!(Session::begin(Ipv4Addr::UNSPECIFIED).await.is_err());
+    }
+}

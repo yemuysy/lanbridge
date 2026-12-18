@@ -1,0 +1,97 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use lanbridge::{Item, Network, Result, Session, View, Welcome};
+use std::{net::Ipv4Addr, sync::Mutex};
+
+#[derive(Default)]
+struct Manager(Mutex<Option<Session>>);
+impl Manager {
+    fn active(&self) -> Result<Session> {
+        self.0
+            .lock()
+            .map_err(|_| "failed")?
+            .clone()
+            .ok_or("disconnected")
+    }
+}
+async fn background<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|_| "failed")?
+}
+#[tauri::command]
+async fn networks() -> Result<Vec<Network>> {
+    background(lanbridge::networks).await
+}
+#[tauri::command]
+async fn begin(ip: Ipv4Addr, m: tauri::State<'_, Manager>) -> Result<Welcome> {
+    let (session, welcome) = Session::begin(ip).await?;
+    if let Some(old) = m.0.lock().map_err(|_| "failed")?.replace(session) {
+        old.end();
+    }
+    Ok(welcome)
+}
+#[tauri::command]
+fn stop(m: tauri::State<'_, Manager>) -> Result<()> {
+    if let Some(s) = m.0.lock().map_err(|_| "failed")?.take() {
+        s.end()
+    }
+    Ok(())
+}
+#[tauri::command]
+fn view(m: tauri::State<'_, Manager>) -> Result<View> {
+    m.active()?.view()
+}
+#[tauri::command]
+fn send_text(text: String, m: tauri::State<'_, Manager>) -> Result<Item> {
+    m.active()?.send_text(text)
+}
+#[tauri::command]
+async fn send_file(m: tauri::State<'_, Manager>) -> Result<Option<Item>> {
+    let s = m.active()?;
+    background(move || {
+        let Some(p) = rfd::FileDialog::new().pick_file() else {
+            return Ok(None);
+        };
+        s.send_file(&p).map(Some)
+    })
+    .await
+}
+#[tauri::command]
+fn read_text(id: u64, m: tauri::State<'_, Manager>) -> Result<String> {
+    let (meta, bytes) = m.active()?.read(id)?;
+    if meta.file {
+        return Err("invalid");
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|_| "invalid")
+}
+#[tauri::command]
+async fn save(id: u64, m: tauri::State<'_, Manager>) -> Result<bool> {
+    let s = m.active()?;
+    background(move || {
+        let (meta, _) = s.read(id)?;
+        if !meta.file || !meta.guest {
+            return Err("invalid");
+        }
+        let Some(p) = rfd::FileDialog::new().set_file_name(&meta.name).save_file() else {
+            return Ok(false);
+        };
+        s.save(id, &p)?;
+        Ok(true)
+    })
+    .await
+}
+#[tauri::command]
+fn remove(id: u64, m: tauri::State<'_, Manager>) -> Result<()> {
+    m.active()?.remove(id)
+}
+fn main() {
+    tauri::Builder::default()
+        .manage(Manager::default())
+        .invoke_handler(tauri::generate_handler![
+            networks, begin, stop, view, send_text, send_file, read_text, save, remove
+        ])
+        .run(tauri::generate_context!())
+        .expect("LanBridge failed to start / 局域网设备中心启动失败");
+}
