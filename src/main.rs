@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod versions;
 use lanbridge::{Item, Network, Result, Session, View, Welcome};
 use std::{net::Ipv4Addr, sync::Mutex};
 
@@ -90,7 +91,17 @@ fn main() {
     tauri::Builder::default()
         .manage(Manager::default())
         .invoke_handler(tauri::generate_handler![
-            networks, begin, stop, view, send_text, send_file, read_text, save, remove
+            versions::release_info,
+            versions::release_task,
+            networks,
+            begin,
+            stop,
+            view,
+            send_text,
+            send_file,
+            read_text,
+            save,
+            remove
         ])
         .run(tauri::generate_context!())
         .expect("LanBridge failed to start / 局域网设备中心启动失败");

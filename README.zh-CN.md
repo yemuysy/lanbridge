@@ -4,6 +4,22 @@
 
 电脑按需开启临时共享。另一台电脑或手机用浏览器配对后，双方可以发送文件和文字。无需注册，不要求在手机安装客户端。界面可选简体中文、英文或跟随系统，支持浅色与深色外观。
 
+<!-- gallery -->
+
+[下载成品](https://github.com/yemuysy/lanbridge/releases/latest) · [全部版本](https://github.com/yemuysy/lanbridge/releases)
+
+[![CI](https://github.com/yemuysy/lanbridge/actions/workflows/check.yml/badge.svg)](https://github.com/yemuysy/lanbridge/actions) [![Release](https://img.shields.io/github/v/release/yemuysy/lanbridge)](https://github.com/yemuysy/lanbridge/releases) [![MIT](https://img.shields.io/badge/license-MIT-25805f)](LICENSE)
+
+![桌面收发清单](docs/screenshots/zh-CN/overview.png)
+
+桌面与手机浏览器界面使用示例数据。
+
+## 手机浏览器接收文件
+
+![手机浏览器接收文件](docs/screenshots/zh-CN/detail.png)
+
+<!-- /gallery -->
+
 **仅在可信的私人网络传输非敏感内容。** 本版使用未加密的 HTTP，同网段观察者可能读取或篡改传输，包括配对码和会话凭证。一次性码与 SHA-256 校验不能提供传输加密或抵御主动篡改。不要将端口映射到公网，不要在公共 Wi-Fi 共享，不要发送口令、密钥或私人资料。
 
 ## 开始使用
@@ -29,3 +45,11 @@ cargo build --release --locked
 ~~~
 
 测试仅使用本机回环网络和临时文件。examples/loopback.rs 是供浏览器测试的受限样例，使用合成数据。tests/desktop.js 使用模拟桌面接口。不要将测试脚本用于真实共享。浏览器端本地提供 js-sha256 0.11.1，许可见 THIRD-PARTY.txt。
+
+## 版本、下载与恢复
+
+点击侧栏的“版本与更新”，按需访问 GitHub 稳定版。Windows x64 便携版可以启动版本管理窗口。确认路径，完成任务并退出应用，输入 YES 后才更换主程序。下载包使用 GitHub 发布附件提供的 SHA-256 核验。摘要检查不等于代码签名。若第三方依赖变化，请单独解压完整包。
+
+上次的可执行文件会保留在 Versions 目录。可在版本窗口选择回退。如果程序无法启动，先退出所有实例，把当前主程序另存，再将 Versions 下所需的文件复制回应用目录并恢复原文件名。此回退仅覆盖主程序，不迁移或恢复用户数据。首次安装没有旧版本。
+
+主分支运行打包检查。推送与源码版本匹配的 vX.Y.Z 标签，所有必需平台测试、构建成功后自动发布正式附件。Windows 程序未签名，macOS 使用临时签名且未经公证。
