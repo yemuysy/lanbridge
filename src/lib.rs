@@ -1,3 +1,8 @@
+mod nearby;
+mod parts;
+pub use nearby::discover;
+mod tls;
+use axum::serve::ListenerExt;
 use axum::{
     body::Bytes,
     extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State},
@@ -73,6 +78,12 @@ struct Entry {
     meta: Item,
     content: Bytes,
 }
+impl Network {
+    fn contains(&self, ip: Ipv4Addr) -> bool {
+        let mask = u32::from(self.mask);
+        u32::from(ip) & mask == u32::from(self.ip) & mask
+    }
+}
 struct Peer {
     ip: Ipv4Addr,
     token: String,
@@ -81,6 +92,9 @@ struct Room {
     started: Instant,
     code: String,
     peer: Option<Peer>,
+    pending: Option<(Peer, String)>,
+    incoming: Option<parts::Pending>,
+    completed: Option<parts::Spec>,
     failed: u8,
     entries: Vec<Entry>,
     seq: u64,
@@ -138,7 +152,12 @@ impl Room {
     fn snapshot(&self) -> View {
         View {
             connected: self.peer.is_some(),
-            peer: self.peer.as_ref().map(|p| p.ip.to_string()),
+            pending: self.pending.as_ref().map(|(_, code)| code.clone()),
+            peer: self
+                .peer
+                .as_ref()
+                .or_else(|| self.pending.as_ref().map(|p| &p.0))
+                .map(|p| p.ip.to_string()),
             remaining: (if self.peer.is_some() { LIFE } else { PAIR_TIME })
                 .saturating_sub(self.started.elapsed())
                 .as_secs(),
@@ -149,6 +168,7 @@ impl Room {
 #[derive(Serialize, Debug)]
 pub struct View {
     pub connected: bool,
+    pub pending: Option<String>,
     pub peer: Option<String>,
     pub remaining: u64,
     pub items: Vec<Item>,
@@ -158,12 +178,17 @@ pub struct Welcome {
     pub url: String,
     pub pin: String,
     pub qr: Vec<String>,
+    pub fingerprint: String,
+    #[cfg(test)]
+    #[serde(skip)]
+    certificate: Vec<u8>,
 }
 #[derive(Clone)]
 pub struct Session {
     room: Arc<Mutex<Room>>,
     net: Network,
     host: String,
+    certificate: Vec<u8>,
     stop: watch::Sender<bool>,
     uploads: Arc<Semaphore>,
 }
@@ -218,19 +243,24 @@ impl Session {
             .ok_or("noNetwork")?;
         let listener = TcpListener::bind((ip, 0)).await.map_err(|_| "bind")?;
         let host = listener.local_addr().map_err(|_| "bind")?.to_string();
-        let url = format!("http://{host}");
+        let (listener, certificate) = tls::SecureListener::new(listener, net.clone())?;
+        let url = format!("https://{host}");
         let pin = format!("{:06}", rand::rng().random_range(0..1_000_000u32));
         let qr = qr_rows(&format!("{url}/#{pin}"))?;
         let (stop, mut quit) = watch::channel(false);
         let s = Self {
             net,
             host,
+            certificate: certificate.clone(),
             stop,
             uploads: Arc::new(Semaphore::new(1)),
             room: Arc::new(Mutex::new(Room {
                 started: Instant::now(),
                 code: pin.clone(),
                 peer: None,
+                pending: None,
+                incoming: None,
+                completed: None,
                 failed: 0,
                 entries: vec![],
                 seq: 0,
@@ -253,13 +283,23 @@ impl Session {
         let handle = s.clone();
         tokio::spawn(async move {
             let server = axum::serve(
-                listener,
+                listener.tap_io(|_| {}),
                 app.into_make_service_with_connect_info::<SocketAddr>(),
             );
             tokio::select! {_=server.into_future()=>(),_=closed.changed()=>()}
             handle.end();
         });
-        Ok((s, Welcome { url, pin, qr }))
+        Ok((
+            s,
+            Welcome {
+                url,
+                pin,
+                qr,
+                fingerprint: digest(&certificate),
+                #[cfg(test)]
+                certificate,
+            },
+        ))
     }
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Room>> {
         let r = self.room.lock().map_err(|_| "failed")?;
@@ -272,7 +312,10 @@ impl Session {
         if let Ok(mut r) = self.room.lock() {
             r.open = false;
             r.peer = None;
+            r.pending = None;
             r.entries.clear();
+            r.incoming = None;
+            r.completed = None;
             r.code.clear();
         }
         self.stop.send_replace(true);
@@ -283,14 +326,36 @@ impl Session {
             return Err("disconnected");
         }
         let pin = format!("{:06}", rand::rng().random_range(0..1_000_000u32));
-        let url = format!("http://{}", self.host);
+        let url = format!("https://{}", self.host);
         let qr = qr_rows(&format!("{url}/#{pin}"))?;
         r.peer = None;
+        r.incoming = None;
+        r.completed = None;
         r.code = pin.clone();
         r.failed = 0;
         r.started = Instant::now();
         r.entries.retain(|e| !e.meta.guest && e.meta.file);
-        Ok(Welcome { url, pin, qr })
+        Ok(Welcome {
+            url,
+            pin,
+            qr,
+            fingerprint: digest(&self.certificate),
+            #[cfg(test)]
+            certificate: self.certificate.clone(),
+        })
+    }
+    pub fn approve(&self, code: &str) -> Result<()> {
+        let mut r = self.lock()?;
+        if !r
+            .pending
+            .as_ref()
+            .is_some_and(|(_, expected)| expected == code)
+        {
+            return Err("disconnected");
+        }
+        r.peer = r.pending.take().map(|(peer, _)| peer);
+        r.started = Instant::now();
+        Ok(())
     }
     pub fn view(&self) -> Result<View> {
         Ok(self.lock()?.snapshot())
@@ -380,12 +445,12 @@ async fn guard(State(s): State<Session>, req: Request, next: Next) -> Response {
     let Some(ip) = peer(&req) else {
         return fail("invalid");
     };
-    let mask = u32::from(s.net.mask);
+
     let path = req.uri().path();
     let origin = header(req.headers(), "origin");
-    let permitted = u32::from(ip) & mask == u32::from(s.net.ip) & mask
+    let permitted = s.net.contains(ip)
         && header(req.headers(), "host") == s.host
-        && (origin.is_empty() || origin == format!("http://{}", s.host));
+        && (origin.is_empty() || origin == format!("https://{}", s.host));
     if !permitted {
         return failure(StatusCode::FORBIDDEN, "blocked");
     }
@@ -398,11 +463,21 @@ async fn guard(State(s): State<Session>, req: Request, next: Next) -> Response {
             return failure(StatusCode::GONE, "disconnected");
         };
         if protected
-            && !room.peer.as_ref().is_some_and(|p| {
-                p.ip == ip
-                    && header(req.headers(), "authorization").strip_prefix("Bearer ")
-                        == Some(p.token.as_str())
-            })
+            && !room
+                .peer
+                .as_ref()
+                .or_else(|| {
+                    if matches!(path, "/items" | "/leave") {
+                        room.pending.as_ref().map(|(p, _)| p)
+                    } else {
+                        None
+                    }
+                })
+                .is_some_and(|p| {
+                    p.ip == ip
+                        && header(req.headers(), "authorization").strip_prefix("Bearer ")
+                            == Some(p.token.as_str())
+                })
         {
             return failure(
                 StatusCode::UNAUTHORIZED,
@@ -414,7 +489,7 @@ async fn guard(State(s): State<Session>, req: Request, next: Next) -> Response {
             );
         }
     }
-    let _permit = if path == "/upload" {
+    let _permit = if matches!(path, "/upload" | "/resume" | "/chunk" | "/discard") {
         match s.uploads.try_acquire() {
             Ok(p) => Some(p),
             Err(_) => return fail("busy"),
@@ -441,7 +516,7 @@ async fn join(
     let Ok(mut r) = s.lock() else {
         return fail("disconnected");
     };
-    if r.peer.is_some() {
+    if r.peer.is_some() || r.pending.is_some() {
         return fail("occupied");
     }
     if r.code != input.pin {
@@ -456,12 +531,15 @@ async fn join(
         return fail("invalid");
     };
     let token = hex(&rand::random::<[u8; 32]>());
-    r.peer = Some(Peer {
-        ip: *addr.ip(),
-        token: token.clone(),
-    });
+    let code = format!("{:06}", rand::rng().random_range(0..1_000_000u32));
+    r.pending = Some((
+        Peer {
+            ip: *addr.ip(),
+            token: token.clone(),
+        },
+        code,
+    ));
     r.code.clear();
-    r.started = Instant::now();
     Json(json!({"token":token})).into_response()
 }
 async fn upload(State(s): State<Session>, headers: HeaderMap, bytes: Bytes) -> Response {
@@ -503,6 +581,11 @@ async fn upload(State(s): State<Session>, headers: HeaderMap, bytes: Bytes) -> R
 }
 fn authenticated(room: &Room, headers: &HeaderMap) -> bool {
     room.peer.as_ref().is_some_and(|p| {
+        header(headers, "authorization").strip_prefix("Bearer ") == Some(p.token.as_str())
+    })
+}
+fn waiting(room: &Room, headers: &HeaderMap) -> bool {
+    room.pending.as_ref().is_some_and(|(p, _)| {
         header(headers, "authorization").strip_prefix("Bearer ") == Some(p.token.as_str())
     })
 }
@@ -598,6 +681,15 @@ fn router(s: Session) -> Router {
             "/upload",
             post(upload).layer(DefaultBodyLimit::max(MAX_FILE)),
         )
+        .route(
+            "/resume",
+            post(parts::resume).layer(DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/chunk",
+            post(parts::chunk).layer(DefaultBodyLimit::max(1048576)),
+        )
+        .route("/discard", post(parts::discard))
         .route("/data/{id}", get(download))
         .route(
             "/items",
@@ -605,6 +697,10 @@ fn router(s: Session) -> Router {
                 match s.lock().and_then(|r| {
                     if authenticated(&r, &headers) {
                         Ok(r.snapshot())
+                    } else if waiting(&r, &headers) {
+                        let mut v = r.snapshot();
+                        v.items.clear();
+                        Ok(v)
                     } else {
                         Err("disconnected")
                     }
@@ -618,7 +714,7 @@ fn router(s: Session) -> Router {
             "/leave",
             post(|State(s): State<Session>, headers: HeaderMap| async move {
                 if let Ok(mut r) = s.lock() {
-                    if !authenticated(&r, &headers) {
+                    if !authenticated(&r, &headers) && !waiting(&r, &headers) {
                         return StatusCode::UNAUTHORIZED;
                     }
                     r.open = false;
@@ -647,9 +743,21 @@ mod tests {
         headers: &str,
         body: &[u8],
     ) -> (u16, Vec<u8>) {
-        let host = w.url.strip_prefix("http://").unwrap();
-        let mut c = TcpStream::connect(host).unwrap();
+        let host = w.url.strip_prefix("https://").unwrap();
+        use tokio_rustls::rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+        let mut roots = RootCertStore::empty();
+        roots.add(w.certificate.clone().into()).unwrap();
+        let config = ClientConfig::builder_with_provider(
+            tokio_rustls::rustls::crypto::ring::default_provider().into(),
+        )
+        .with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let conn = ClientConnection::new(config.into(), "127.0.0.1".try_into().unwrap()).unwrap();
+        let c = TcpStream::connect(host).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut c = StreamOwned::new(conn, c);
         // A rejected request can be answered before the server reads the body.
         let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nAuthorization: Bearer {token}\r\n{headers}Content-Length: {}\r\n\r\n",body.len()).into_bytes();
         req.extend_from_slice(body);
@@ -685,6 +793,9 @@ mod tests {
                 size = Some(value.trim().parse::<usize>().map_err(|_| invalid())?);
             }
         }
+        if code == 204 {
+            return Ok((code, Vec::new()));
+        }
         let mut body = vec![0; size.filter(|n| *n <= MAX_FILE).ok_or_else(invalid)?];
         reader.read_exact(&mut body)?;
         Ok((code, body))
@@ -699,7 +810,7 @@ mod tests {
         assert_eq!(read_response(&sample[..]).unwrap(), (403, b"{}".to_vec()));
         assert!(read_response(&b"HTTP/1.1 403 Forbidden\r\n\r\n{}"[..]).is_err());
     }
-    fn pair(w: &Welcome) -> String {
+    fn pair(s: &Session, w: &Welcome) -> String {
         let (code, v) = request(
             w,
             "POST",
@@ -709,6 +820,8 @@ mod tests {
             json!({"pin":w.pin}).to_string().as_bytes(),
         );
         assert_eq!(code, 200);
+        let check = s.view().unwrap().pending.unwrap();
+        s.approve(&check).unwrap();
         serde_json::from_slice::<Value>(&v).unwrap()["token"]
             .as_str()
             .unwrap()
@@ -747,7 +860,7 @@ mod tests {
             request(&w, "POST", "/join", "", "Origin: http://invalid\r\n", b"{}").0,
             403
         );
-        let t = pair(&w);
+        let t = pair(&s, &w);
         assert_eq!(request(&w, "GET", "/items", &t, "", b"").0, 200);
         assert_eq!(request(&w, "GET", "/items", "bad", "", b"").0, 401);
         assert_eq!(
@@ -765,7 +878,7 @@ mod tests {
         s.end();
         assert!(s.view().is_err());
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(TcpStream::connect(w.url.strip_prefix("http://").unwrap()).is_err());
+        assert!(TcpStream::connect(w.url.strip_prefix("https://").unwrap()).is_err());
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lockout() {
@@ -782,7 +895,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rejoin_chunks() {
         let (s, w) = local().await;
-        let a = pair(&w);
+        let a = pair(&s, &w);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fixture.bin");
         let data = (0..=255u8).cycle().take(2100000).collect::<Vec<_>>();
@@ -794,7 +907,7 @@ mod tests {
         assert_eq!(st, 206);
         let next = s.renew().unwrap();
         assert_eq!(request(&w, "GET", &url, &a, "", b"").0, 401);
-        let b = pair(&next);
+        let b = pair(&s, &next);
         assert_ne!(a, b);
         assert_eq!(request(&w, "GET", &url, &a, "", b"").0, 401);
         assert_eq!(
@@ -811,7 +924,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn file_roundtrip() {
         let (s, w) = local().await;
-        let t = pair(&w);
+        let t = pair(&s, &w);
         let bytes = (0u8..=255).cycle().take(1048576).collect::<Vec<_>>();
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("sample.bin");
@@ -845,7 +958,7 @@ mod tests {
     async fn text_and_limits() {
         let (s, w) = local().await;
         assert_eq!(s.send_text("before".into()).unwrap_err(), "disconnected");
-        let t = pair(&w);
+        let t = pair(&s, &w);
         let text = "中英文 Hello 🌏";
         let m = s.send_text(text.into()).unwrap();
         let (_, bytes) = request(&w, "GET", &format!("/data/{}", m.id), &t, "", b"");
@@ -871,5 +984,123 @@ mod tests {
     #[tokio::test]
     async fn no_wildcard() {
         assert!(Session::begin(Ipv4Addr::UNSPECIFIED).await.is_err());
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn approval_and_transport() {
+        let (s, w) = local().await;
+        assert!(w.url.starts_with("https://"));
+        assert_eq!(w.fingerprint, digest(&w.certificate));
+        let mut clear = TcpStream::connect(w.url.strip_prefix("https://").unwrap()).unwrap();
+        clear
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        clear.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        let mut header = [0; 4];
+        assert!(clear.read_exact(&mut header).is_err() || &header != b"HTTP");
+        let t = pair(&s, &w);
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("private.txt");
+        std::fs::write(&f, b"private").unwrap();
+        s.send_file(&f).unwrap();
+        let next = s.renew().unwrap();
+        assert_eq!(request(&next, "GET", "/items", &t, "", b"").0, 401);
+        let (_, v) = request(
+            &next,
+            "POST",
+            "/join",
+            "",
+            "",
+            json!({"pin":next.pin}).to_string().as_bytes(),
+        );
+        let token = serde_json::from_slice::<Value>(&v).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (status, body) = request(&next, "GET", "/items", &token, "", b"");
+        assert_eq!(status, 200);
+        let snapshot: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(snapshot["items"], json!([]));
+        assert_eq!(snapshot["connected"], false);
+        assert_eq!(snapshot["pending"], s.view().unwrap().pending.unwrap());
+        assert!(s.approve("incorrect").is_err());
+        assert_eq!(request(&next, "GET", "/data/1", &token, "", b"").0, 401);
+        assert_eq!(request(&next, "POST", "/upload", &token, "", b"x").0, 401);
+        assert_eq!(
+            request(
+                &next,
+                "POST",
+                "/join",
+                "",
+                "",
+                json!({"pin":next.pin}).to_string().as_bytes()
+            )
+            .0,
+            400
+        );
+        s.end();
+        assert!(s.approve(snapshot["pending"].as_str().unwrap()).is_err());
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_and_commit_once() {
+        let (s, w) = local().await;
+        let token = pair(&s, &w);
+        let id = "0123456789abcdef0123456789abcdef";
+        let data = b"abcdefgh";
+        let start = |hash: String| {
+            let meta = json!({"id":id,"size":8,"digest":hash,"name":"中 文.txt"});
+            let (status, v) = request(
+                &w,
+                "POST",
+                "/resume",
+                &token,
+                "",
+                meta.to_string().as_bytes(),
+            );
+            assert_eq!(status, 200);
+            serde_json::from_slice::<Value>(&v).unwrap()["offset"]
+                .as_u64()
+                .unwrap()
+        };
+        let push = |offset: usize, bytes: &[u8]| {
+            request(
+                &w,
+                "POST",
+                "/chunk",
+                &token,
+                &format!("X-Transfer: {id}\r\nX-Offset: {offset}\r\n"),
+                bytes,
+            )
+            .0
+        };
+        assert_eq!(start(digest(b"wrong")), 0);
+        assert_eq!(push(0, data), 400);
+        assert_eq!(start(digest(data)), 0);
+        assert_eq!(push(0, &data[..4]), 200);
+        assert_eq!(push(0, &data[..4]), 400);
+        assert_eq!(start(digest(data)), 4);
+        assert!(s.view().unwrap().items.is_empty());
+        assert_eq!(
+            request(
+                &w,
+                "POST",
+                "/discard",
+                &token,
+                &format!("X-Transfer: {id}\r\n"),
+                b""
+            )
+            .0,
+            204
+        );
+        assert_eq!(start(digest(data)), 0);
+        assert_eq!(push(0, &data[..4]), 200);
+        assert_eq!(start(digest(data)), 4);
+        assert_eq!(push(4, &data[4..]), 200);
+        assert_eq!(start(digest(data)), 8);
+        assert_eq!(s.view().unwrap().items.len(), 1);
+        assert_eq!(s.read(1).unwrap().1.as_ref(), data);
+        s.renew().unwrap();
+        assert_eq!(push(0, data), 401);
+        assert!(s.lock().unwrap().incoming.is_none());
+        s.end();
     }
 }

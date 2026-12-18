@@ -18,20 +18,28 @@ Desktop and mobile browser views shown with sample data.
 
 ![Receive files in a mobile browser](docs/screenshots/en/detail.png)
 
+## Start a session
+
+![Select a network and nearby visibility](docs/screenshots/en/start.png)
+
 <!-- /gallery -->
 
-Browser downloads over 1 MiB resume in 1 MiB chunks. Retry in the same tab. On the desktop Connection page, Pair again revokes the old token, clears text and incoming files and re-shares all outgoing files. Enter the new code in the original tab within five minutes and resume. Always verify the new peer. One partial download lives in memory. Closing the tab, ending sharing or choosing another large download loses the partial data. Uploads restart from zero. Optional desktop history stores up to 50 shared entries (time, IP, direction, size) locally. Clear history also clears frequent addresses. These are labels only, never trusted identities.
+## Pair and share
 
-**Use only for non-sensitive data on a trusted private network.** HTTP is unencrypted. Someone on the network may read or alter traffic, including the pairing code and session credential. Neither a one-time code nor SHA-256 checksums provide transport encryption or protection from active tampering. Avoid public Wi-Fi, never forward this port to the internet and do not send passwords, keys or private records.
+1. Windows requires the WebView2 runtime. Extract the full portable archive. Use the same trusted private IPv4 subnet on both devices. Select a reachable address and click **Start sharing**. Nothing listens by default. Use `127.0.0.1` for local testing only.
+2. **Optional discovery.** When enabled, the host broadcasts a protocol identifier and HTTPS port on the selected subnet while waiting for the first pairing request. On another computer, **Find nearby devices** listens on UDP 46739 for about three seconds. Copy an address into a browser or scan the QR code on a phone. Announcements contain no pairing codes and are unauthenticated. Never rely on them for identity. Check the adapter and wireless isolation if discovery fails. LanBridge does not modify firewall settings.
+3. **Verify the certificate first.** Each new host session generates a temporary self-signed certificate in memory. The transfer uses TLS 1.3. Browsers may show a trust warning. Compare the full SHA-256 fingerprint in the browser’s certificate details with the host display. Stop if the fingerprint is unavailable, differs or the device is unfamiliar. Do not install a root certificate, disable security checks or expose the port to the internet.
+4. Enter the six-digit code or scan to fill it in. Keep the QR code private. The invitation accepts one device and expires after five minutes or five incorrect attempts. Compare the new confirmation code on both screens. The host must approve before the guest can see or transfer shared items. Matching codes alone cannot verify the certificate.
+5. Selecting a file shares it immediately. For text, paste from the clipboard and review before sending. Paste manually if permission is unavailable. LanBridge never reads the clipboard in the background. Open **Received** to save files or copy text. The info button shows SHA-256. Removal cannot recall data already transferred.
+6. The session lasts 30 minutes from approval. Ending a share clears the in-memory list. Incoming files are never saved automatically. The browser may retain history and downloads. Optional local desktop history keeps time, IP, direction and size for up to 50 items. Clearing it also clears frequent addresses.
 
-## Getting started
+## Resume after an interruption
 
-1. Windows requires WebView2. Extract the portable archive and keep the supplied WebView2Loader.dll beside LanBridge.exe. Preview binaries are unsigned.
-2. Connect both devices to the same trusted IPv4 subnet. Pick a reachable adapter and click Start sharing on the host. Nothing listens by default. Choose 127.0.0.1 for same-computer testing only.
-3. Scan the QR code or open the displayed HTTP address and enter the six-digit code. Click Connect. The QR contains the code. Do not share it or its screenshot. Only one device can join. The invitation expires after five minutes or five incorrect attempts.
-4. Picking a file shares it immediately. Use Send text to paste and send manually. No automatic clipboard sync. Open Received on the other device to save or copy. Cancel an active browser transfer next to the progress bar. Use the information button to view SHA-256. The host can remove items. Removal cannot recall data already downloaded or in flight.
-5. A session lasts 30 minutes from pairing. Save items before disconnecting. Reloading the browser loses the credential. If you reload or close the tab, end the old session on the host and pair again. Ending sharing clears the in-memory list and stops new downloads. Incoming files are not automatically saved. Browsers may retain local history or downloads.
-6. Up to 64 MiB per file, 32 KiB per text and 40 items or 128 MiB total per room. Files are buffered in memory so peak usage is higher. If unreachable, check the selected adapter, wireless client isolation and firewall. The app does not modify router or firewall settings.
+Files larger than 1 MiB use 1 MiB chunks. Keep the same tab and session. Choose **Resume upload** or save the file again. One partial transfer per direction is retained. Discarding drops a pending upload. Choosing a different large file replaces that direction’s progress. Completed files are checked against their full SHA-256 digest.
+
+**Pair again** revokes the old token, clears text, incoming files and unfinished uploads, and shares outgoing files with the next peer. Review these files first. Pair again within five minutes in the same tab to resume downloading the same file. Refreshing or closing the tab, session expiry or closing the host may lose progress.
+
+Limits are 64 MiB per file, 32 KiB per message, 40 items and 128 MiB per room. In-memory buffers and partial transfers increase peak memory use.
 
 Ctrl+B or Command+B toggles the desktop sidebar. Each device has its own language selector. Addresses, codes and files require no external service.
 

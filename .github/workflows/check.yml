@@ -69,7 +69,8 @@ jobs:
           opts=(--verify-tag --title "LanBridge $TAG" --generate-notes)
           if [[ "$TAG" == *-* ]];then opts+=(--prerelease);fi
           gh release create "$TAG" "${opts[@]}" --notes "## LanBridge · $TAG
-          双语界面、示例截图和版本检查 / Bilingual interface, screenshots and update checks.
+          支持临时 HTTPS、双端确认、可选附近发现与双向续传。请先核对完整证书指纹，无法核对时停止连接。
+          Temporary HTTPS sessions, host approval, optional discovery and resumable transfers. Verify the full certificate fingerprint first. Stop if you cannot compare it.
 
           Windows x64 · [便携版 / Portable ZIP](https://github.com/$GH_REPO/releases/download/$TAG/LanBridge-$TAG-windows-x64.zip)
 

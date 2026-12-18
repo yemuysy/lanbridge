@@ -221,3 +221,27 @@ body.guest{min-width:0;min-height:0;display:flex;flex-direction:column;height:10
 #recList{max-height:40vh;overflow:auto;margin:12px 0}
 #recList p{font-size:13px;padding:7px 0}
 #renew{margin:10px}
+main{overflow-y:auto}
+.broadcast,.launch,#retryBar,.nearRow{display:flex;align-items:center;gap:10px;width:100%}
+.broadcast{font-size:13px;text-align:left;cursor:pointer}
+.broadcast input{width:16px;height:16px;accent-color:var(--accent);flex:none}
+.launch{margin:6px 0}
+.launch .big{flex:1;margin:0}
+.launch .plain{height:42px}
+#approval .setup{gap:18px}
+#checkCode{font:600 36px/1.25 ui-monospace,Consolas,monospace;letter-spacing:.18em;user-select:text}
+.cert{width:100%;text-align:left;background:var(--sub);border-radius:12px;padding:12px 14px;font-size:12px}
+.cert code{display:block;user-select:all;overflow-wrap:anywhere;line-height:1.5;margin:6px 0}
+.cert p{font-size:12px}
+#wait .setup{gap:6px}
+#wait #qr{max-height:min(184px,27vh)}
+#start .devices{height:90px;margin:0}
+#peers{margin:18px 0;font-size:14px;max-height:36vh;overflow:auto}
+.nearRow{justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)}
+.nearRow code{user-select:text;overflow-wrap:anywhere}
+#retryBar{padding:8px 0 14px;font-size:13px}
+#retryName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#paste{margin-right:auto}
+#pasteStatus:not(:empty){color:var(--warn);margin-block:10px}
+#editor .actions{flex-wrap:wrap}
+@media(max-height:660px){#start .devices{height:63px}#start .setup{gap:6px}#wait #qr{max-height:135px}.center{padding-block:12px}}

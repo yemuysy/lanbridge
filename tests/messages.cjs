@@ -13,3 +13,6 @@ for(const m of (src('index.html')+src('app.js')).matchAll(/(?:data-t="|[^\w]t\('
     assert.ok(messages[m[1]],m[1]);
 }
 console.log(Object.keys(messages).length,'EN + zh-CN');
+for (const m of src('app.js').matchAll(/\$\('([^']+)'\)/g)) {
+    assert.ok(src('index.html').includes('id="'+m[1]+'"'),m[1]);
+}

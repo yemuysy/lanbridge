@@ -9,8 +9,12 @@ async fn main() {
     let p = dir.path().join("welcome.bin");
     std::fs::write(&p, vec![42u8; 2 * 1024 * 1024 + 13]).unwrap();
     println!("{}/#{}", entry.url, entry.pin);
-    for _ in 0..400 {
+    println!("{}", entry.fingerprint);
+    for _ in 0..900 {
         let Ok(v) = room.view() else { break };
+        if let Some(code) = v.pending {
+            room.approve(&code).unwrap();
+        }
         if v.connected && v.items.is_empty() {
             room.send_text("Hello, 世界".into()).unwrap();
             room.send_file(&p).unwrap();
@@ -19,7 +23,7 @@ async fn main() {
             for e in v.items.iter().filter(|e| e.guest) {
                 let (_, data) = room.read(e.id).unwrap();
                 if e.file {
-                    assert_eq!(&data[..], b"guest test file");
+                    assert_eq!(&data[..], vec![77u8; 2 * 1024 * 1024 + 51].as_slice());
                 } else {
                     assert_eq!(&data[..], "你好 from browser".as_bytes());
                 }

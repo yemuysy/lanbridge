@@ -26,8 +26,14 @@ async fn networks() -> Result<Vec<Network>> {
     background(lanbridge::networks).await
 }
 #[tauri::command]
-async fn begin(ip: Ipv4Addr, m: tauri::State<'_, Manager>) -> Result<Welcome> {
+async fn begin(ip: Ipv4Addr, visible: bool, m: tauri::State<'_, Manager>) -> Result<Welcome> {
     let (session, welcome) = Session::begin(ip).await?;
+    if visible {
+        if let Err(e) = session.advertise().await {
+            session.end();
+            return Err(e);
+        }
+    }
     if let Some(old) = m.0.lock().map_err(|_| "failed")?.replace(session) {
         old.end();
     }
@@ -91,6 +97,14 @@ fn remove(id: u64, m: tauri::State<'_, Manager>) -> Result<()> {
 fn renew(m: tauri::State<'_, Manager>) -> Result<Welcome> {
     m.active()?.renew()
 }
+#[tauri::command]
+fn approve(code: String, m: tauri::State<'_, Manager>) -> Result<()> {
+    m.active()?.approve(&code)
+}
+#[tauri::command]
+async fn discover(ip: Ipv4Addr) -> Result<Vec<String>> {
+    lanbridge::discover(ip).await
+}
 fn main() {
     tauri::Builder::default()
         .manage(Manager::default())
@@ -98,6 +112,8 @@ fn main() {
             versions::release_info,
             versions::release_task,
             networks,
+            discover,
+            approve,
             renew,
             begin,
             stop,
