@@ -7,7 +7,7 @@ async fn main() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("welcome.bin");
-    std::fs::write(&p, b"LanBridge sample").unwrap();
+    std::fs::write(&p, vec![42u8; 2 * 1024 * 1024 + 13]).unwrap();
     println!("{}/#{}", entry.url, entry.pin);
     for _ in 0..400 {
         let Ok(v) = room.view() else { break };

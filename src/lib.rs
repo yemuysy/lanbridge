@@ -277,6 +277,21 @@ impl Session {
         }
         self.stop.send_replace(true);
     }
+    pub fn renew(&self) -> Result<Welcome> {
+        let mut r = self.lock()?;
+        if r.peer.is_none() {
+            return Err("disconnected");
+        }
+        let pin = format!("{:06}", rand::rng().random_range(0..1_000_000u32));
+        let url = format!("http://{}", self.host);
+        let qr = qr_rows(&format!("{url}/#{pin}"))?;
+        r.peer = None;
+        r.code = pin.clone();
+        r.failed = 0;
+        r.started = Instant::now();
+        r.entries.retain(|e| !e.meta.guest && e.meta.file);
+        Ok(Welcome { url, pin, qr })
+    }
     pub fn view(&self) -> Result<View> {
         Ok(self.lock()?.snapshot())
     }
@@ -389,7 +404,14 @@ async fn guard(State(s): State<Session>, req: Request, next: Next) -> Response {
                         == Some(p.token.as_str())
             })
         {
-            return failure(StatusCode::UNAUTHORIZED, "disconnected");
+            return failure(
+                StatusCode::UNAUTHORIZED,
+                if room.peer.is_none() {
+                    "rejoin"
+                } else {
+                    "disconnected"
+                },
+            );
         }
     }
     let _permit = if path == "/upload" {
@@ -471,23 +493,63 @@ async fn upload(State(s): State<Session>, headers: HeaderMap, bytes: Bytes) -> R
     let Ok(mut room) = s.lock() else {
         return fail("disconnected");
     };
+    if !authenticated(&room, &headers) {
+        return failure(StatusCode::UNAUTHORIZED, "disconnected");
+    }
     match room.add(file, name, bytes, true, hash) {
         Ok(meta) => Json(meta).into_response(),
         Err(k) => fail(k),
     }
 }
-async fn download(State(s): State<Session>, Path(id): Path<u64>) -> Response {
-    match s.read(id) {
-        Ok((meta, data)) if !meta.guest => (
-            [
-                ("content-type", "application/octet-stream"),
-                ("content-disposition", "attachment"),
-            ],
-            data,
-        )
-            .into_response(),
-        _ => failure(StatusCode::NOT_FOUND, "removed"),
+fn authenticated(room: &Room, headers: &HeaderMap) -> bool {
+    room.peer.as_ref().is_some_and(|p| {
+        header(headers, "authorization").strip_prefix("Bearer ") == Some(p.token.as_str())
+    })
+}
+async fn download(State(s): State<Session>, Path(id): Path<u64>, headers: HeaderMap) -> Response {
+    let Ok(r) = s.lock() else {
+        return fail("disconnected");
+    };
+    if !authenticated(&r, &headers) {
+        return failure(StatusCode::UNAUTHORIZED, "disconnected");
     }
+    let Some(entry) = r.entries.iter().find(|e| e.meta.id == id && !e.meta.guest) else {
+        return failure(StatusCode::NOT_FOUND, "removed");
+    };
+    let data = &entry.content;
+    let mut status = StatusCode::OK;
+    let mut range = None;
+    let mut body = data.clone();
+    if let Some(spec) = headers.get("range") {
+        let bounds = spec
+            .to_str()
+            .ok()
+            .and_then(|x| x.strip_prefix("bytes="))
+            .and_then(|s| s.split_once('-'))
+            .and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?)));
+        let Some((a, b)) = bounds.filter(|(a, b)| a <= b && *b < data.len()) else {
+            return failure(StatusCode::RANGE_NOT_SATISFIABLE, "invalid");
+        };
+        body = data.slice(a..=b);
+        status = StatusCode::PARTIAL_CONTENT;
+        range = Some(format!("bytes {a}-{b}/{}", data.len()));
+    }
+    let mut result = (
+        status,
+        [
+            ("content-type", "application/octet-stream"),
+            ("content-disposition", "attachment"),
+            ("accept-ranges", "bytes"),
+        ],
+        body,
+    )
+        .into_response();
+    if let Some(range) = range {
+        result
+            .headers_mut()
+            .insert("content-range", range.parse().unwrap());
+    }
+    result
 }
 fn router(s: Session) -> Router {
     Router::new()
@@ -539,8 +601,14 @@ fn router(s: Session) -> Router {
         .route("/data/{id}", get(download))
         .route(
             "/items",
-            get(|State(s): State<Session>| async move {
-                match s.view() {
+            get(|State(s): State<Session>, headers: HeaderMap| async move {
+                match s.lock().and_then(|r| {
+                    if authenticated(&r, &headers) {
+                        Ok(r.snapshot())
+                    } else {
+                        Err("disconnected")
+                    }
+                }) {
                     Ok(v) => Json(v).into_response(),
                     Err(k) => fail(k),
                 }
@@ -548,7 +616,13 @@ fn router(s: Session) -> Router {
         )
         .route(
             "/leave",
-            post(|State(s): State<Session>| async move {
+            post(|State(s): State<Session>, headers: HeaderMap| async move {
+                if let Ok(mut r) = s.lock() {
+                    if !authenticated(&r, &headers) {
+                        return StatusCode::UNAUTHORIZED;
+                    }
+                    r.open = false;
+                }
                 s.end();
                 StatusCode::NO_CONTENT
             }),
@@ -663,6 +737,35 @@ mod tests {
         }
         assert!(!s.room.lock().unwrap().valid());
         s.end();
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rejoin_chunks() {
+        let (s, w) = local().await;
+        let a = pair(&w);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.bin");
+        let data = (0..=255u8).cycle().take(2100000).collect::<Vec<_>>();
+        std::fs::write(&path, &data).unwrap();
+        let m = s.send_file(&path).unwrap();
+        s.send_text("temporary".into()).unwrap();
+        let url = format!("/data/{}", m.id);
+        let (st, mut bytes) = request(&w, "GET", &url, &a, "Range: bytes=0-1048575\r\n", b"");
+        assert_eq!(st, 206);
+        let next = s.renew().unwrap();
+        assert_eq!(request(&w, "GET", &url, &a, "", b"").0, 401);
+        let b = pair(&next);
+        assert_ne!(a, b);
+        assert_eq!(request(&w, "GET", &url, &a, "", b"").0, 401);
+        assert_eq!(
+            request(&w, "GET", &url, &b, "Range: bytes=1-999999999\r\n", b"").0,
+            416
+        );
+        let (st, rest) = request(&w, "GET", &url, &b, "Range: bytes=1048576-2099999\r\n", b"");
+        assert_eq!(st, 206);
+        bytes.extend(rest);
+        assert_eq!(digest(&bytes), m.digest);
+        assert_eq!(s.view().unwrap().items.len(), 1);
+        s.end()
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn file_roundtrip() {

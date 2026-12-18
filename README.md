@@ -20,6 +20,8 @@ Desktop and mobile browser views shown with sample data.
 
 <!-- /gallery -->
 
+Browser downloads over 1 MiB resume in 1 MiB chunks. Retry in the same tab. On the desktop Connection page, Pair again revokes the old token, clears text and incoming files and re-shares all outgoing files. Enter the new code in the original tab within five minutes and resume. Always verify the new peer. One partial download lives in memory. Closing the tab, ending sharing or choosing another large download loses the partial data. Uploads restart from zero. Optional desktop history stores up to 50 shared entries (time, IP, direction, size) locally. Clear history also clears frequent addresses. These are labels only, never trusted identities.
+
 **Use only for non-sensitive data on a trusted private network.** HTTP is unencrypted. Someone on the network may read or alter traffic, including the pairing code and session credential. Neither a one-time code nor SHA-256 checksums provide transport encryption or protection from active tampering. Avoid public Wi-Fi, never forward this port to the internet and do not send passwords, keys or private records.
 
 ## Getting started

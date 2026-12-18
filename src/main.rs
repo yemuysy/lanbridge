@@ -87,6 +87,10 @@ async fn save(id: u64, m: tauri::State<'_, Manager>) -> Result<bool> {
 fn remove(id: u64, m: tauri::State<'_, Manager>) -> Result<()> {
     m.active()?.remove(id)
 }
+#[tauri::command]
+fn renew(m: tauri::State<'_, Manager>) -> Result<Welcome> {
+    m.active()?.renew()
+}
 fn main() {
     tauri::Builder::default()
         .manage(Manager::default())
@@ -94,6 +98,7 @@ fn main() {
             versions::release_info,
             versions::release_task,
             networks,
+            renew,
             begin,
             stop,
             view,

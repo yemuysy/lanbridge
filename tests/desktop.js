@@ -19,8 +19,13 @@ window.addEventListener('load',async()=>{
  try{
  await wait();eq(!$('start').hidden,'start');
  $('collapse').click();eq($('sidebar').hidden,'collapse');$('collapse').click();
+ $('recent').click();if(!$('remember').checked)$('remember').click();$('recClose').click()
  $('startBtn').click();await wait();eq(!$('wait').hidden&&$('pin').textContent==='123456','code');
  live=true;await poll();eq(!$('exchange').hidden&&$('list').children.length===2,'connected');
+ $('recent').click();eq($('recList').children.length===4,'history')
+ $('erase').click();$('end').click();await wait();eq(records.length===0,'erase')
+ $('remember').click();$('recClose').click()
+ $('connectView').click();$('renew').click();eq($('confirm').open,'renew confirm');$('cancelStop').click();$('transferView').click()
  $('outbox').click();eq($('list').children.length===1,'sent');$('inbox').click();
  $('lang').value=lang==='zh'?'en':'zh';$('lang').dispatchEvent(new Event('change'));
  eq(localStorage.getItem('lang')===lang,'language');

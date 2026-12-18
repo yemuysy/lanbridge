@@ -1,4 +1,10 @@
 const messages={
+ recent:['常用设备与记录','Devices & history'],remember:['记住设备地址与传输记录','Keep addresses and transfer history'],
+ recordHint:['仅保存最近 50 条的时间、方向、设备 IP 和大小。地址可能变动，每次仍需配对。','Keep time, direction, IP and size for up to 50 shares. Addresses can change. Always pair again.'],
+ erase:['清除记录','Clear history'],emptyRecent:['还没有记录','No history yet'],peers:['常用地址','Frequent addresses'],
+ renew:['重新配对','Pair again'],rejoin:['请在本页输入新配对码，继续保存同一个文件。','Enter the new code on this page to resume saving the same file.'],
+ renewHint:['立即撤销旧凭证，清空文字和收到的文件。新设备可下载全部已发送文件。请先核对共享内容。','Revoke the old token and clear text and received files. The new peer can access all outgoing files. Review them first.'],
+ resume:['继续保存','Resume'],eraseHint:['清空本机设备和传输记录？已保存的文件不受影响。','Clear device and transfer history on this computer? Saved files are kept.'],
  space:['局域网','Local network'],connection:['设备连接','Connection'],transfers:['文件与文字','Transfers'],device:['对端设备','Other device'],
  language:['语言','Language'],auto:['跟随系统','System default'],hide:['隐藏侧栏','Hide sidebar'],show:['显示侧栏','Show sidebar'],
  stop:['断开连接','Disconnect'],close:['关闭','Close'],cancel:['取消','Cancel'],info:['详细信息','Details'],

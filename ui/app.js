@@ -21,6 +21,34 @@ const invoke=(cmd,args={})=>window.__TAURI__.core.invoke(cmd,args);
 let lang='auto';try{lang=localStorage.getItem('lang')||'auto'}catch{}
 const zh=()=>lang==='zh'||(lang==='auto'&&navigator.language.startsWith('zh'));
 const t=(key,args={})=>(messages[key]?.[zh()?0:1]||key).replace(/\{(\w+)\}/g,(_,k)=>String(args[k]??''));
+let partial=null,expiry,records=[],remember=false
+if(!guest)try{records=JSON.parse(localStorage.getItem('records')||'[]').slice(0,50);remember=localStorage.getItem('remember')==='true'}catch{}
+function rememberItems(data){
+ if(guest||!remember||!data.peer)return
+ const known=new Set((view?.items||[]).map(x=>x.id))
+ const incoming=data.items.filter(x=>!known.has(x.id)).map(x=>[new Date().toISOString(),data.peer,x.size,x.guest])
+ if(!incoming.length)return
+ records=[...incoming,...records].slice(0,50)
+ try{localStorage.setItem('records',JSON.stringify(records))}catch{notify('failed')}
+}
+function showRecords(){
+ const list=$('recList');list.replaceChildren()
+ const counts=new Map()
+ for(const [,ip] of records)counts.set(ip,(counts.get(ip)||0)+1)
+ if(!records.length)list.append(el('p',t('emptyRecent')))
+ else list.append(el('strong',t('peers')+' · '+[...counts].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([ip,n])=>ip+' × '+n).join(' · ')))
+ for(const [time,ip,n,received] of records)list.append(el('p',new Date(time).toLocaleString(zh()?'zh-CN':'en')+' · '+ip+' · '+t(received?'inbox':'outbox')+' · '+bytes(n)))
+}
+$('remember').checked=remember
+$('remember').onchange=()=>{remember=$('remember').checked;try{localStorage.setItem('remember',String(remember))}catch{notify('failed')}}
+$('recent').onclick=()=>{showRecords();$('records').showModal()}
+$('recClose').onclick=()=>$('records').close()
+$('erase').onclick=()=>confirmAction('erase','eraseHint','erase',()=>{localStorage.removeItem('records');records=[];showRecords()})
+$('renew').onclick=()=>confirmAction('renew','renewHint','renew',async()=>{
+ const w=await invoke('renew')
+ reset(null);active=w;draw(w.qr);$('pin').textContent=w.pin;$('url').textContent=w.url
+ view={connected:false,remaining:300,items:[]};page='wait';render()
+})
 let active=null,token='',view=null,page=guest?'join':'start',section='inbox',links=[],notice=null;
 let job=null,polling=false,missed=0,epoch=0,draft=false,hideTimer;
 const bytes=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KiB':(n/1048576).toFixed(1)+' MiB';
@@ -58,6 +86,7 @@ function render(){
  document.body.classList.toggle('paired',!!view?.connected);
  for(const k of ['start','join','connected','exchange','wait'])$(k).hidden=page!==k;
  $('title').textContent=t(page==='exchange'?'transfers':'connection');
+ $('recent').hidden=guest;$('renew').hidden=guest||!view?.connected;
  $('stop').hidden=!view;
  $('transferView').disabled=!view?.connected;
  $('connectView').classList.toggle('selected',page!=='exchange');$('transferView').classList.toggle('selected',page==='exchange');
@@ -90,7 +119,7 @@ function renderList(){
    summary.append(name,el('p',bytes(item.size)+' · '+item.digest.slice(0,8)));
    row.append(icon(el('i',undefined,'fileIcon'),item.file?'file':'text'),summary);
    row.append(button('info',()=>{$('filename').textContent=label;$('hash').textContent=item.digest;$('detail').showModal()},'info'));
-   if(item.guest!==guest)row.append(button(item.file?'save':'readText',()=>receive(item)));
+   if(item.guest!==guest)row.append(button(item.file?(guest&&partial?.digest===item.digest?'resume':'save'):'readText',()=>receive(item)));
    if(!guest)row.append(button('remove',()=>confirmAction('forget','forgetNote','remove',async()=>{
      await invoke('remove',{id:item.id});await poll();
    }),'trash'));
@@ -103,6 +132,7 @@ function confirmAction(title,note,label,action){
  $('confirm').showModal();$('cancelStop').focus()
 }
 function reset(key){
+ if(key!=='rejoin')partial=null;else{clearTimeout(expiry);expiry=setTimeout(()=>partial=null,300000)}
  epoch++;if(job)job.abort();job=null;
  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
  for(const k of ['message','code','pick'])$(k).value='';
@@ -130,13 +160,13 @@ async function poll(){
    if(missed)notify(null);missed=0;
    const fresh=!view?.connected&&data.connected;
    const changed=!view||data.items.length!==view.items.length||data.items.some((v,i)=>v.id!==view.items[i].id);
-   view=data;
+   rememberItems(data);view=data;
    if(fresh){page='exchange';section='inbox';$('pin').textContent='';$('qr').width=240;notify(null);render()}
    else if(changed)render();
    else countdown();
  }catch(e){
    if(before!==epoch)return;
-   if(e==='lost'&&++missed<4){notify(e)}else reset('disconnected')
+   if(e==='lost'&&++missed<30){notify(e)}else reset(e==='rejoin'?'rejoin':'disconnected')
  }finally{polling=false}
 }
 async function rescan(){
@@ -155,7 +185,7 @@ async function pair(e){
  e.preventDefault();$('pairBtn').disabled=true;notify(null);
  try{
   const response=await api('/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:$('code').value})});
-  token=response.token;epoch++;$('code').value='';await poll()
+  token=response.token;clearTimeout(expiry);epoch++;$('code').value='';await poll()
  }catch(e){notify(e)}finally{$('pairBtn').disabled=false}
 }
 function stop(){
@@ -170,12 +200,30 @@ function showProgress(value){
  else{$('bar').removeAttribute('value');$('percent').textContent=t(value)}
  $('bar').setAttribute('aria-label',t('processing'))
 }
-function transfer(file,data){
+async function downloadParts(item,stamp){
+ if(!item.file||item.size<=1048576)return transfer(item)
+ if(!partial||partial.digest!==item.digest)partial={digest:item.digest,offset:0,buffer:new Uint8Array(item.size)}
+ const current=partial
+ try{
+ while(current.offset<item.size){
+ if(epoch!==stamp||!token)throw 'disconnected'
+ const end=Math.min(current.offset+1048576,item.size)-1
+ const chunk=await transfer(item,null,{start:current.offset,end})
+ if(chunk.byteLength!==end-current.offset+1)throw 'hash'
+ current.buffer.set(new Uint8Array(chunk),current.offset)
+ current.offset+=chunk.byteLength
+ }
+ partial=null
+ if(sha256(current.buffer.buffer)!==item.digest)throw 'hash'
+ return current.buffer.buffer
+ }catch(e){if(epoch===stamp)renderList();throw e}
+}
+function transfer(file,data,range){
  if(job)throw 'busy';
  return new Promise((resolve,reject)=>{
   const x=new XMLHttpRequest();job=x;
   x.open(data?'POST':'GET',data?'/upload':'/data/'+file.id);
-  x.timeout=180000;
+  x.timeout=180000;if(range)x.setRequestHeader('Range','bytes='+range.start+'-'+range.end);
   x.setRequestHeader('Authorization','Bearer '+token);
   if(data){
     x.setRequestHeader('X-Kind',file?'file':'text');
@@ -183,18 +231,18 @@ function transfer(file,data){
     x.setRequestHeader('X-Digest',sha256(data))
   }else x.responseType='arraybuffer';
   const progress=data?x.upload:x;
-  progress.onprogress=e=>{const total=e.total||file?.size;if(total)showProgress(Math.min(100,Math.round(e.loaded/total*100)))};
+  progress.onprogress=e=>{const total=e.total||file?.size;if(total)showProgress(Math.min(100,Math.round(range?(range.start+e.loaded)/file.size*100:e.loaded/total*100)))};
   x.onabort=()=>reject('aborted');x.ontimeout=()=>reject('timeout');x.onerror=()=>reject('failed');
   x.onload=()=>{
-    if(x.status!==200){
+    if(x.status!==(range?206:200)){
       let reason=x.status===413?'size':x.status===404?'removed':'failed';
       if(data)try{reason=JSON.parse(x.responseText).error||reason}catch{}
       reject(reason);return
     }
-    if(!data&&sha256(x.response)!==file.digest){reject('hash');return}
+    if(!range&&!data&&sha256(x.response)!==file.digest){reject('hash');return}
     resolve(x.response);
   };
-  showProgress(0);x.send(data||null)
+  showProgress(range?Math.round(range.start/file.size*100):0);x.send(data||null)
  }).finally(()=>{job=null;$('progress').hidden=true})
 }
 let working=false;
@@ -226,7 +274,7 @@ async function receive(item){
    if(!guest&&item.file){
     if(await invoke('save',{id:item.id})&&stamp===epoch)notify('saved',true);return
    }
-   const raw=guest?await transfer(item):await invoke('read_text',{id:item.id});
+   const raw=guest?await downloadParts(item,stamp):await invoke('read_text',{id:item.id});
    if(stamp!==epoch)return;
    if(!item.file){openText(guest?new TextDecoder().decode(raw):raw);return}
    const href=URL.createObjectURL(new Blob([raw],{type:'application/octet-stream'}));
