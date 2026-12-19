@@ -1,5 +1,5 @@
 {
-  "productName":"LanBridge","version":"0.3.0","identifier":"io.github.yemuysy.lanbridge",
+  "productName":"LanBridge","version":"0.3.1","identifier":"io.github.yemuysy.lanbridge",
   "build":{"frontendDist":"ui"},
   "app":{"windows":[{"title":"LanBridge","width":1070,"height":728,"minWidth":880,"minHeight":590,"center":true}],
     "security":{"csp":"default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost"},

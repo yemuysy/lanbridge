@@ -1,6 +1,7 @@
 mod nearby;
 mod parts;
 pub use nearby::discover;
+pub use parts::Offer;
 mod tls;
 use axum::serve::ListenerExt;
 use axum::{
@@ -73,6 +74,7 @@ pub struct Item {
     pub size: usize,
     pub digest: String,
     pub guest: bool,
+    pub saved: bool,
 }
 struct Entry {
     meta: Item,
@@ -129,9 +131,14 @@ impl Room {
         if file && !filename_ok(&name) {
             return Err("filename");
         }
-        if self.entries.len() >= 40
-            || self.entries.iter().map(|e| e.meta.size).sum::<usize>() + data.len() > MAX_TOTAL
+        if file
+            && guest
+            && (self.incoming.as_ref().is_some_and(|p| p.reserve() > 0)
+                || !self.can_buffer(data.len()))
         {
+            return Err("bufferFull");
+        }
+        if !self.has_room(data.len()) {
             return Err("full");
         }
         self.seq += 1;
@@ -142,6 +149,7 @@ impl Room {
             size: data.len(),
             digest: hash,
             guest,
+            saved: false,
         };
         self.entries.push(Entry {
             meta: meta.clone(),
@@ -161,6 +169,7 @@ impl Room {
             remaining: (if self.peer.is_some() { LIFE } else { PAIR_TIME })
                 .saturating_sub(self.started.elapsed())
                 .as_secs(),
+            offer: None,
             items: self.entries.iter().rev().map(|e| e.meta.clone()).collect(),
         }
     }
@@ -172,6 +181,8 @@ pub struct View {
     pub peer: Option<String>,
     pub remaining: u64,
     pub items: Vec<Item>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer: Option<Offer>,
 }
 #[derive(Serialize)]
 pub struct Welcome {
@@ -274,7 +285,7 @@ impl Session {
             loop {
                 tokio::select! {
                     _=quit.changed()=>break,
-                    _=tick.tick()=>{if watch_session.view().is_err(){break;}}
+                    _=tick.tick()=>{if watch_session.lock().is_err(){break;}}
                 }
             }
             watch_session.end();
@@ -358,7 +369,10 @@ impl Session {
         Ok(())
     }
     pub fn view(&self) -> Result<View> {
-        Ok(self.lock()?.snapshot())
+        let r = self.lock()?;
+        let mut v = r.snapshot();
+        v.offer = r.offer();
+        Ok(v)
     }
     pub fn send_text(&self, text: String) -> Result<Item> {
         if text.len() > MAX_TEXT {
@@ -392,7 +406,7 @@ impl Session {
         let entry = r
             .entries
             .iter()
-            .find(|e| e.meta.id == id)
+            .find(|e| e.meta.id == id && !e.meta.saved)
             .ok_or("removed")?;
         Ok((entry.meta.clone(), entry.content.clone()))
     }
@@ -679,7 +693,7 @@ fn router(s: Session) -> Router {
         .route("/join", post(join).layer(DefaultBodyLimit::max(512)))
         .route(
             "/upload",
-            post(upload).layer(DefaultBodyLimit::max(MAX_FILE)),
+            post(upload).layer(DefaultBodyLimit::max(parts::BLOCK)),
         )
         .route(
             "/resume",
@@ -687,7 +701,7 @@ fn router(s: Session) -> Router {
         )
         .route(
             "/chunk",
-            post(parts::chunk).layer(DefaultBodyLimit::max(1048576)),
+            post(parts::chunk).layer(DefaultBodyLimit::max(parts::BLOCK)),
         )
         .route("/discard", post(parts::discard))
         .route("/data/{id}", get(download))
@@ -1101,6 +1115,229 @@ mod tests {
         s.renew().unwrap();
         assert_eq!(push(0, data), 401);
         assert!(s.lock().unwrap().incoming.is_none());
+        s.end();
+    }
+
+    const CHUNK: usize = 1024 * 1024;
+    const BIG: usize = 8 * CHUNK + 57;
+
+    fn manifest(id: u8, size: usize, hash: &str) -> Vec<u8> {
+        json!({"id":format!("{id:032x}"),"size":size,"digest":hash,"name":"资料.bin"})
+            .to_string()
+            .into_bytes()
+    }
+    fn offer(w: &Welcome, t: &str, data: &[u8]) -> Value {
+        let (_, b) = request(w, "POST", "/resume", t, "", data);
+        serde_json::from_slice(&b).unwrap()
+    }
+    fn post_chunk(w: &Welcome, t: &str, id: u8, offset: usize, body: &[u8]) -> Value {
+        let (_, b) = request(
+            w,
+            "POST",
+            "/chunk",
+            t,
+            &format!("X-Transfer: {id:032x}\r\nX-Offset: {offset}\r\n"),
+            body,
+        );
+        serde_json::from_slice(&b).unwrap()
+    }
+    fn stream_to_end(w: &Welcome, t: &str, id: u8, data: &[u8], from: usize) -> Value {
+        let mut last = Value::Null;
+        for offset in (from..data.len()).step_by(CHUNK) {
+            let next = (offset + CHUNK).min(data.len());
+            last = post_chunk(w, t, id, offset, &data[offset..next]);
+            if next < data.len() {
+                assert_eq!(last["offset"], next);
+            }
+        }
+        last
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn confirmed_save_resume_readback_once() {
+        let (s, w) = local().await;
+        let t = pair(&s, &w);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("result.bin");
+        let data = vec![21u8; BIG];
+        let spec = manifest(1, BIG, &digest(&data));
+        assert_eq!(offer(&w, &t, &spec)["waiting"], true);
+        assert_eq!(post_chunk(&w, &t, 1, 0, b"pending")["error"], "awaitHost");
+        let o = s.view().unwrap().offer.unwrap();
+        assert!(o.waiting && o.can_buffer && o.offset == 0);
+        let (_, b) = request(&w, "GET", "/items", &t, "", b"");
+        assert!(serde_json::from_slice::<Value>(&b)
+            .unwrap()
+            .get("offer")
+            .is_none());
+        assert_eq!(
+            s.receive_to(&o.key, FilePath::new("relative.bin")),
+            Err("write")
+        );
+        s.receive_to(&o.key, &target).unwrap();
+        assert!(s.hold_in_memory(&o.key).is_err());
+        assert_eq!(post_chunk(&w, &t, 1, 0, &data[..CHUNK])["offset"], CHUNK);
+        assert!(!target.exists());
+        assert_eq!(offer(&w, &t, &spec)["offset"], CHUNK);
+        assert_eq!(post_chunk(&w, &t, 1, 0, b"duplicate")["error"], "invalid");
+        assert_eq!(stream_to_end(&w, &t, 1, &data, CHUNK)["offset"], BIG);
+        assert_eq!(offer(&w, &t, &spec)["offset"], BIG);
+        let view = s.view().unwrap();
+        assert_eq!(view.items.len(), 1);
+        let entry = &view.items[0];
+        assert!(entry.saved && entry.guest && view.offer.is_none());
+        assert!(s.read(entry.id).is_err());
+        assert!(s.lock().unwrap().entries[0].content.is_empty());
+        assert_eq!(digest(&std::fs::read(&target).unwrap()), entry.digest);
+        s.remove(entry.id).unwrap();
+        s.end();
+        assert_eq!(std::fs::read(&target).unwrap(), data);
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_dialog_decline_discard_renew_disconnect() {
+        let (s, w) = local().await;
+        let t = pair(&s, &w);
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("never.bin");
+        let spec = manifest(2, BIG, &"a".repeat(64));
+        assert_eq!(offer(&w, &t, &spec)["waiting"], true);
+        let old = s.view().unwrap().offer.unwrap().key;
+        s.decline_file(&old).unwrap();
+        assert_eq!(offer(&w, &t, &spec)["error"], "declinedFile");
+        assert!(s.view().unwrap().connected);
+        let discard = || {
+            request(
+                &w,
+                "POST",
+                "/discard",
+                &t,
+                &format!("X-Transfer: {:032x}\r\n", 2),
+                b"",
+            )
+            .0
+        };
+        assert_eq!(discard(), 204);
+        for action in 0..3 {
+            assert_eq!(offer(&w, &t, &spec)["waiting"], true);
+            let new = s.view().unwrap().offer.unwrap().key;
+            assert_ne!(new, old);
+            assert_eq!(s.receive_to(&old, &target), Err("removed"));
+            s.receive_to(&new, &target).unwrap();
+            assert_eq!(post_chunk(&w, &t, 2, 0, b"partial")["offset"], 7);
+            assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+            match action {
+                0 => {
+                    s.decline_file(&new).unwrap();
+                    assert_eq!(discard(), 204);
+                }
+                1 => {
+                    assert_eq!(discard(), 204);
+                }
+                _ => {
+                    let next = s.renew().unwrap();
+                    assert!(s.decline_file(&new).is_err());
+                    let other = pair(&s, &next);
+                    assert_eq!(offer(&next, &other, &spec)["waiting"], true);
+                    let key = s.view().unwrap().offer.unwrap().key;
+                    s.receive_to(&key, &target).unwrap();
+                    s.end();
+                }
+            }
+            assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+        }
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disk_digest_mismatch_and_late_conflict() {
+        let (s, w) = local().await;
+        let t = pair(&s, &w);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("result.bin");
+        let data = vec![15; BIG];
+        for id in 1..=2 {
+            let hash = if id == 1 {
+                digest(b"wrong")
+            } else {
+                digest(&data)
+            };
+            let spec = manifest(id, BIG, &hash);
+            assert_eq!(offer(&w, &t, &spec)["waiting"], true);
+            let key = s.view().unwrap().offer.unwrap().key;
+            s.receive_to(&key, &path).unwrap();
+            if id == 2 {
+                std::fs::write(&path, b"keep").unwrap();
+            }
+            let last = stream_to_end(&w, &t, id, &data, 0);
+            assert_eq!(last["error"], if id == 1 { "hash" } else { "exists" });
+            assert_eq!(
+                std::fs::read_dir(dir.path()).unwrap().count(),
+                usize::from(id == 2)
+            );
+            assert!(s.view().unwrap().items.is_empty());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+        s.end();
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn approved_memory_transfer_can_be_saved_once_without_overwrite() {
+        let (s, w) = local().await;
+        let t = pair(&s, &w);
+        let data = vec![0x61; BIG];
+        let spec = manifest(5, BIG, &digest(&data));
+        assert_eq!(offer(&w, &t, &spec)["waiting"], true);
+        let key = s.view().unwrap().offer.unwrap().key;
+        s.hold_in_memory(&key).unwrap();
+        assert!(s.view().unwrap().offer.unwrap().buffering);
+        assert_eq!(offer(&w, &t, &spec)["offset"], 0);
+        assert_eq!(stream_to_end(&w, &t, 5, &data, 0)["offset"], BIG);
+        let view = s.view().unwrap();
+        assert!(view.offer.is_none());
+        assert_eq!(view.items.len(), 1);
+        let item = &view.items[0];
+        assert!(item.guest && !item.saved);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("received.bin");
+        s.save(item.id, &path).unwrap();
+        assert!(s.save(item.id, &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        assert_eq!(offer(&w, &t, &spec)["offset"], BIG);
+        assert_eq!(s.view().unwrap().items.len(), 1);
+        s.end();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn buffer_budget_and_threshold() {
+        let (s, w) = local().await;
+        let t = pair(&s, &w);
+        let boundary = manifest(1, 8 * CHUNK, &"0".repeat(64));
+        assert_eq!(offer(&w, &t, &boundary)["offset"], 0);
+        assert!(s.view().unwrap().offer.unwrap().buffering);
+        assert_eq!(
+            request(
+                &w,
+                "POST",
+                "/discard",
+                &t,
+                &format!("X-Transfer: {:032x}\r\n", 1),
+                b""
+            )
+            .0,
+            204
+        );
+        let data = vec![7; BIG];
+        let spec = manifest(2, BIG, &digest(&data));
+        assert_eq!(offer(&w, &t, &spec)["waiting"], true);
+        let key = s.view().unwrap().offer.unwrap().key;
+        s.hold_in_memory(&key).unwrap();
+        assert_eq!(stream_to_end(&w, &t, 2, &data, 0)["offset"], BIG);
+        let id = s.view().unwrap().items[0].id;
+        assert_eq!(s.read(id).unwrap().1.as_ref(), data);
+        let next = manifest(3, MAX_FILE, &"0".repeat(64));
+        assert_eq!(offer(&w, &t, &next)["waiting"], true);
+        let o = s.view().unwrap().offer.unwrap();
+        assert!(!o.can_buffer);
+        assert_eq!(s.hold_in_memory(&o.key), Err("bufferFull"));
+        s.remove(id).unwrap();
+        assert!(s.view().unwrap().offer.unwrap().can_buffer);
+        s.decline_file(&o.key).unwrap();
         s.end();
     }
 }

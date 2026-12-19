@@ -74,6 +74,26 @@ fn read_text(id: u64, m: tauri::State<'_, Manager>) -> Result<String> {
     String::from_utf8(bytes.to_vec()).map_err(|_| "invalid")
 }
 #[tauri::command]
+async fn receive_file(key: String, action: String, m: tauri::State<'_, Manager>) -> Result<bool> {
+    let s = m.active()?;
+    background(move || {
+        match action.as_str() {
+            "reject" => s.decline_file(&key)?,
+            "memory" => s.hold_in_memory(&key)?,
+            "save" => {
+                let name = s.offer_name(&key)?;
+                let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() else {
+                    return Ok(false);
+                };
+                s.receive_to(&key, &path)?;
+            }
+            _ => return Err("invalid"),
+        }
+        Ok(true)
+    })
+    .await
+}
+#[tauri::command]
 async fn save(id: u64, m: tauri::State<'_, Manager>) -> Result<bool> {
     let s = m.active()?;
     background(move || {
@@ -120,6 +140,7 @@ fn main() {
             view,
             send_text,
             send_file,
+            receive_file,
             read_text,
             save,
             remove

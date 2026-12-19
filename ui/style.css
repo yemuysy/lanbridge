@@ -245,3 +245,14 @@ main{overflow-y:auto}
 #pasteStatus:not(:empty){color:var(--warn);margin-block:10px}
 #editor .actions{flex-wrap:wrap}
 @media(max-height:660px){#start .devices{height:63px}#start .setup{gap:6px}#wait #qr{max-height:135px}.center{padding-block:12px}}
+
+#offer{flex:none;padding:14px 16px;margin:12px 20px 0;background:var(--sub);border:1px solid var(--line);border-radius:12px}
+#offerLabel{font-size:14px}
+#offerFile{font-weight:550;overflow-wrap:anywhere;line-height:1.4;margin:5px 0}
+#offerState{font-size:13px;line-height:1.45;margin:0;overflow-wrap:anywhere}
+#offerButtons{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:10px}
+#offerButtons button{white-space:normal}
+#offer:not([hidden])~#exchange{min-height:260px}
+#offer:not([hidden])~#connected{min-height:260px}
+#progress #percent{white-space:normal;overflow-wrap:anywhere;flex-shrink:1;min-width:0}
+#progress progress{min-width:40px}

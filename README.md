@@ -30,16 +30,25 @@ Desktop and mobile browser views shown with sample data.
 2. **Optional discovery.** When enabled, the host broadcasts a protocol identifier and HTTPS port on the selected subnet while waiting for the first pairing request. On another computer, **Find nearby devices** listens on UDP 46739 for about three seconds. Copy an address into a browser or scan the QR code on a phone. Announcements contain no pairing codes and are unauthenticated. Never rely on them for identity. Check the adapter and wireless isolation if discovery fails. LanBridge does not modify firewall settings.
 3. **Verify the certificate first.** Each new host session generates a temporary self-signed certificate in memory. The transfer uses TLS 1.3. Browsers may show a trust warning. Compare the full SHA-256 fingerprint in the browser’s certificate details with the host display. Stop if the fingerprint is unavailable, differs or the device is unfamiliar. Do not install a root certificate, disable security checks or expose the port to the internet.
 4. Enter the six-digit code or scan to fill it in. Keep the QR code private. The invitation accepts one device and expires after five minutes or five incorrect attempts. Compare the new confirmation code on both screens. The host must approve before the guest can see or transfer shared items. Matching codes alone cannot verify the certificate.
-5. Selecting a file shares it immediately. For text, paste from the clipboard and review before sending. Paste manually if permission is unavailable. LanBridge never reads the clipboard in the background. Open **Received** to save files or copy text. The info button shows SHA-256. Removal cannot recall data already transferred.
-6. The session lasts 30 minutes from approval. Ending a share clears the in-memory list. Incoming files are never saved automatically. The browser may retain history and downloads. Optional local desktop history keeps time, IP, direction and size for up to 50 items. Clearing it also clears frequent addresses.
+5. Selecting a file starts preparing the transfer. Large uploads may need approval on the receiving computer. For text, paste from the clipboard and review before sending. Paste manually if permission is unavailable. LanBridge never reads the clipboard in the background. Open **Received** to save files or copy text. The info button shows SHA-256. Removal cannot recall data already transferred.
+6. The session lasts 30 minutes from approval. Ending a share clears the in-memory list. Saving to disk requires a destination you choose. Saved copies remain on disk. The browser may retain history and downloads. Optional local desktop history keeps time, IP, direction and size for up to 50 items. Clearing it also clears frequent addresses.
+
+## Receive files from a browser
+
+![Desktop save, memory and decline options with sample data](docs/screenshots/en/receive.png)
+
+- For files over 8 MiB, the desktop app shows the file name and size first. Choose **Save As…**, **Keep in Memory** or **Decline File**. Closing the save dialog returns to these choices. The sender can cancel while waiting.
+- After you choose a destination, LanBridge writes chunks to a temporary file in that directory. It checks the full SHA-256 digest and reads the file back before publishing it under the chosen name. Existing files are never overwritten, even if one appears during the transfer. Choose another name if needed.
+- **Keep in Memory** holds the file for this session. Save it from **Received** before disconnecting. Incoming files can occupy up to 64 MiB of staging memory in total. When the buffer is full, chunked uploads wait for a save destination or a decline. If a direct small upload fails, remove saved items from the desktop list and retry.
+- Canceling reception or disconnecting clears unfinished uploads. Saved copies remain in place. An unexpected app termination may leave a temporary file in the destination directory.
 
 ## Resume after an interruption
 
-Files larger than 1 MiB use 1 MiB chunks. Keep the same tab and session. Choose **Resume upload** or save the file again. One partial transfer per direction is retained. Discarding drops a pending upload. Choosing a different large file replaces that direction’s progress. Completed files are checked against their full SHA-256 digest.
+Files larger than 1 MiB use 1 MiB chunks. Keep the same tab and session. Choose **Resume upload** or save the file again. One partial transfer per direction is retained. After an interruption, resume or choose **Discard** before selecting another file. Discarding removes the unfinished upload. Completed files are checked against their full SHA-256 digest.
 
 **Pair again** revokes the old token, clears text, incoming files and unfinished uploads, and shares outgoing files with the next peer. Review these files first. Pair again within five minutes in the same tab to resume downloading the same file. Refreshing or closing the tab, session expiry or closing the host may lose progress.
 
-Limits are 64 MiB per file, 32 KiB per message, 40 items and 128 MiB per room. In-memory buffers and partial transfers increase peak memory use.
+Limits are 64 MiB per file, 32 KiB per message, 40 items and 128 MiB per room. The browser reads uploads in chunks of at most 1 MiB. Transfer limits do not cap total process memory, which also includes the UI, downloads and verification.
 
 Ctrl+B or Command+B toggles the desktop sidebar. Each device has its own language selector. Addresses, codes and files require no external service.
 

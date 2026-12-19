@@ -46,9 +46,10 @@ $('recClose').onclick=()=>$('records').close()
 $('erase').onclick=()=>confirmAction('erase','eraseHint','erase',()=>{localStorage.removeItem('records');records=[];showRecords()})
 $('renew').onclick=()=>confirmAction('renew','renewHint','renew',async()=>{
  const w=await invoke('renew')
- reset(null);active=w;draw(w.qr);$('pin').textContent=w.pin;$('url').textContent=w.url
+ reset(null);active=w;armPoll();draw(w.qr);$('pin').textContent=w.pin;$('url').textContent=w.url
  view={connected:false,remaining:300,items:[]};page='wait';render()
 })
+let pollTimer=null, deciding=false;
 let active=null,token='',view=null,page=guest?'join':'start',section='inbox',links=[],notice=null;
 let job=null,polling=false,missed=0,epoch=0,draft=false,hideTimer;
 const bytes=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KiB':(n/1048576).toFixed(1)+' MiB';
@@ -108,9 +109,39 @@ function render(){
  $('connectedPeer').textContent=t('connectedTo',{address:view?.peer||''});
  if(notice)$('notice').textContent=t(notice);
  if(page==='start')options();
+ renderOffer();
  if(page==='exchange')renderList();
  countdown();
 }
+function renderOffer(){
+ const o=guest?null:view?.offer;
+ $('offer').hidden=!o;
+ if(!o){$('offerFile').textContent='';$('offerState').textContent='';return}
+ $('offerFile').textContent=o.name+' · '+bytes(o.size);
+ $('offerState').textContent=o.waiting?t(o.can_buffer?'receiveHelp':'bufferFull'):t('receivingFile',{done:bytes(o.offset),size:bytes(o.size)});
+ $('offerNo').textContent=t(o.waiting?'declineFile':'cancelTransfer');
+ $('offerMemory').hidden=$('offerSave').hidden=!o.waiting;
+ $('offerMemory').disabled=deciding||!o.can_buffer;
+ $('offerNo').disabled=$('offerSave').disabled=deciding;
+}
+async function decide(key,action){
+ if(guest||deciding||view?.offer?.key!==key)return;
+ const before=epoch;
+ deciding=true;renderOffer();
+ try{
+   const accepted=await invoke('receive_file',{key,action});
+   if(before===epoch&&accepted){notify(null);await poll()}
+ }catch(e){if(before===epoch)notify(e)}
+ finally{deciding=false;renderOffer()}
+}
+$('offerSave').onclick=()=>decide(view?.offer?.key,'save');
+$('offerMemory').onclick=()=>decide(view?.offer?.key,'memory');
+$('offerNo').onclick=()=>{
+ const o=view?.offer;
+ if(!o)return;
+ if(o.waiting)decide(o.key,'reject');
+ else confirmAction('cancelReceive','cancelReceiveNote','cancelTransfer',()=>decide(o.key,'reject'));
+};
 function renderList(){
  const data=view?.items||[];
  const incoming=data.filter(m=>m.guest!==guest),outgoing=data.filter(m=>m.guest===guest);
@@ -128,7 +159,8 @@ function renderList(){
    summary.append(name,el('p',bytes(item.size)+' · '+item.digest.slice(0,8)));
    row.append(icon(el('i',undefined,'fileIcon'),item.file?'file':'text'),summary);
    row.append(button('info',()=>{$('filename').textContent=label;$('hash').textContent=item.digest;$('detail').showModal()},'info'));
-   if(item.guest!==guest)row.append(button(item.file?(guest&&partial?.digest===item.digest?'resume':'save'):'readText',()=>receive(item)));
+   if(item.saved)summary.append(el('p',t('receivedOnDisk')));
+   else if(item.guest!==guest)row.append(button(item.file?(guest&&partial?.digest===item.digest?'resume':'save'):'readText',()=>receive(item)));
    if(!guest)row.append(button('remove',()=>confirmAction('forget','forgetNote','remove',async()=>{
      await invoke('remove',{id:item.id});await poll();
    }),'trash'));
@@ -140,7 +172,11 @@ function confirmAction(title,note,label,action){
  $('end').onclick=async()=>{$('confirm').close();try{await action()}catch(e){notify(e)}};
  $('confirm').showModal();$('cancelStop').focus()
 }
+function armPoll(){
+ if(pollTimer===null)pollTimer=setInterval(poll,1200);
+}
 function reset(key){
+ clearInterval(pollTimer);pollTimer=null;
  paused=null;$('retryName').textContent='';$('retryBar').hidden=true;
  $('visible').checked=false;
  if(key!=='rejoin')partial=null;else{clearTimeout(expiry);expiry=setTimeout(()=>partial=null,300000)}
@@ -178,7 +214,7 @@ async function poll(){
      $('reject').focus();
    }else if(fresh){page='exchange';section='inbox';$('pin').textContent='';$('qr').width=240;notify(null);render()}
    else if(changed)render();
-   else countdown();
+   else{renderOffer();countdown();}
  }catch(e){
    if(before!==epoch)return;
    if(e==='lost'&&++missed<30){notify(e)}else reset(e==='rejoin'?'rejoin':'disconnected')
@@ -190,7 +226,7 @@ async function rescan(){
 async function start(){
  $('startBtn').disabled=true;notify(null);
  try{
-   active=await invoke('begin',{ip:$('ip').value,visible:$('visible').checked});epoch++;
+   active=await invoke('begin',{ip:$('ip').value,visible:$('visible').checked});epoch++;armPoll();
    draw(active.qr);$('pin').textContent=active.pin;$('url').textContent=active.url;
    view={connected:false,remaining:300,items:[]};page='wait';render();await poll()
  }catch(e){notify(e)}
@@ -200,7 +236,7 @@ async function pair(e){
  e.preventDefault();$('pairBtn').disabled=true;notify(null);
  try{
   const response=await api('/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:$('code').value})});
-  token=response.token;clearTimeout(expiry);epoch++;$('code').value='';await poll()
+  token=response.token;clearTimeout(expiry);epoch++;armPoll();$('code').value='';await poll()
  }catch(e){notify(e)}finally{$('pairBtn').disabled=false}
 }
 function stop(){
@@ -255,7 +291,7 @@ function transfer(file,data,range,part){
     if(x.status!==(range?206:200)){
       let reason=x.status===413?'size':x.status===404?'removed':'failed';
       if(data)try{reason=JSON.parse(x.responseText).error||reason}catch{}
-      reject(reason);return
+      reject(reason==='bufferFull'?'receiverFull':reason);return
     }
     if(!range&&!data&&sha256(x.response)!==file.digest){reject('hash');return}
     resolve(x.response);
@@ -263,25 +299,76 @@ function transfer(file,data,range,part){
   showProgress(range?Math.round(range.start/file.size*100):0);x.send(data||null)
  }).finally(()=>{job=null;$('progress').hidden=true})
 }
-async function uploadParts(file, data, stamp) {
- const hash=sha256(data);
+const partBytes=1024*1024;
+async function readPart(file,at,stamp){
+ if(stamp!==epoch||!token)throw 'disconnected';
+ const end=Math.min(file.size,at+partBytes);
+ const bytes=await file.slice(at,end).arrayBuffer().catch(()=>{throw 'read'});
+ if(stamp!==epoch||!token)throw 'disconnected';
+ if(bytes.byteLength!==end-at)throw 'read';
+ return bytes;
+}
+async function fileDigest(file,stamp){
+ const state=sha256.create();
+ let canceled=false;
+ const task={abort:()=>{canceled=true}};
+ job=task;showProgress('preparingFile');
+ try{
+   for(let at=0;at<file.size;at+=partBytes){
+     const chunk=await readPart(file,at,stamp);
+     if(canceled)throw 'aborted';
+     state.update(new Uint8Array(chunk));
+   }
+   return state.hex();
+ }finally{if(job===task){job=null;$('progress').hidden=true}}
+}
+async function uploadParts(file,stamp) {
+ const hash=await fileDigest(file,stamp);
+ if(stamp!==epoch||!token)throw 'disconnected';
  const same=paused?.digest===hash && paused.name===file.name;
+ if(paused&&!same)throw 'pausedUpload';
  const id=same?paused.id:Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
  const spec={id,digest:hash,name:file.name,size:file.size};
  paused={...spec,file};
  $('retryBar').hidden=true;
  try{
-   let {offset}=await api('/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(spec)});
+   const resume=()=>api('/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(spec)});
+   let reply=await resume();
+   if(reply.waiting){
+     let canceled=false;
+     const waiting={abort:()=>{canceled=true}};
+     if(stamp!==epoch||!token)throw 'disconnected';
+     job=waiting;showProgress('awaitHost');
+     try{
+       while(reply.waiting){
+         await new Promise(r=>setTimeout(r,800));
+         if(stamp!==epoch||!token)throw 'disconnected';
+         if(canceled)break;
+         reply=await resume();
+       }
+       if(stamp!==epoch||!token)throw 'disconnected';
+       if(canceled){
+         await api('/discard',{method:'POST',headers:{'X-Transfer':id}});
+         if(stamp===epoch)paused=null;
+         throw 'aborted';
+       }
+     }finally{if(job===waiting){job=null;$('progress').hidden=true}}
+   }
+   let {offset}=reply;
    if(!Number.isSafeInteger(offset)||offset<0||offset>file.size)throw 'invalid';
    while(offset<file.size){
      if(stamp!==epoch||!token)throw 'disconnected';
-     const end=Math.min(file.size,offset+1048576);
-     const response=await transfer(file,data.slice(offset,end),null,{id,offset});
+     const data=await readPart(file,offset,stamp);
+     const end=offset+data.byteLength;
+     const response=await transfer(file,data,null,{id,offset});
      if(JSON.parse(response).offset!==end)throw 'invalid';
      offset=end;
    }
    if(epoch===stamp){paused=null;$('retryName').textContent=''}
  }catch(e){
+   if(epoch===stamp && (e==='declinedFile'||!paused)){
+     paused=null;$('retryBar').hidden=true;$('retryName').textContent='';throw e;
+   }
    if(epoch===stamp){
      $('retryName').textContent=file.name;
      $('retryBar').hidden=false;
@@ -302,11 +389,14 @@ async function send(file,text){
  await work(async stamp=>{
    if(guest){
      if(file&&file.size>67108864)throw 'size';
-     const data=file?await file.arrayBuffer():new TextEncoder().encode(text);
-     if(!file&&data.byteLength>32768)throw 'size';
-     if(stamp!==epoch)return;
-     if(file && file.size>1048576)await uploadParts(file,data,stamp);
-     else await transfer(file,data);
+     if(file&&paused&&file!==paused.file)throw 'pausedUpload';
+     if(file && file.size>partBytes)await uploadParts(file,stamp);
+     else {
+       const data=file?await readPart(file,0,stamp):new TextEncoder().encode(text);
+       if(!file&&data.byteLength>32768)throw 'size';
+       if(stamp!==epoch)return;
+       await transfer(file,data);
+     }
    }else if(file){if(!await invoke('send_file'))return}
    else await invoke('send_text',{text});
    if(stamp!==epoch)return;
@@ -421,7 +511,7 @@ document.body.classList.toggle('guest',guest);
 if(guest){
  if(/^#\d{6}$/.test(location.hash)){$('code').value=location.hash.slice(1);history.replaceState(null,'',location.pathname)}
 }else invoke("stop").catch(()=>{}).finally(rescan);
-render();setInterval(poll,1200);
+render();
 
 ;(()=>{
  if(!window.__TAURI__?.core?.invoke)return;

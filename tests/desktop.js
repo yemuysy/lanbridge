@@ -1,6 +1,6 @@
 const scenario=location.hash.slice(1);
 localStorage.setItem('lang',scenario.startsWith('en')?'en':'zh');
-let live=false,pending=false;
+let live=false,pending=false,offer=null,action=null;
 const entries=[
  {id:1,file:true,guest:true,name:'项目文档.pdf',size:425315,digest:'0a71dd9f'},
  {id:2,file:false,guest:true,name:'',size:32,digest:'39f520ef'},
@@ -11,7 +11,15 @@ window.__TAURI__={core:{invoke:async(cmd,opt)=>{
  if(cmd==='discover')return ['https://192.0.2.16:51236'];
  if(cmd==='approve' && opt.code==='654321'){pending=false;live=true;return}
  if(cmd==='begin')return {fingerprint:'abcdef01'.repeat(8),pin:'123456',url:'https://192.0.2.15:51236',qr:['101','010','101']};
- if(cmd==='view')return {remaining:1200,pending:pending?"654321":null,connected:live,peer:live?'192.0.2.16':null,items:live?entries:[]};
+ if(cmd==='receive_file'){
+  if(!offer||opt.key!==offer.key)throw 'removed';
+  action=opt.action;
+  if(action==='save')return false;
+  if(action==='memory'){offer={...offer,waiting:false,offset:1048576};return true}
+  if(action==='reject'){offer=null;return true}
+  throw 'invalid';
+ }
+ if(cmd==='view')return {offer,remaining:1200,pending:pending?"654321":null,connected:live,peer:live?'192.0.2.16':null,items:live?entries:[]};
  if(cmd==='stop')return;
  throw 'failed';
 }}};
@@ -29,6 +37,16 @@ window.addEventListener('load',async()=>{
  pending=true;await poll();
  eq(!$('approval').hidden && $('checkCode').textContent==='654321' && document.activeElement===$('reject'),'approval');
  $('approve').click();await wait();eq(!$('exchange').hidden&&$('list').children.length===2,'connected');
+ offer={key:'sample',name:'测试 文档 Test archive.zip',size:10485760,offset:0,waiting:true,can_buffer:false};
+ await poll();eq(!$('offer').hidden && $('offerMemory').disabled && $('offerNo').textContent===t('declineFile'),'file decision');
+ eq($('offerButtons').scrollWidth<=$('offerButtons').clientWidth,'actions fit');
+ $('offerSave').click();await wait();eq(action==='save'&&!$('offer').hidden,'save canceled');
+ offer={...offer,can_buffer:true};await poll();$('offerMemory').click();await wait();
+ eq(action==='memory'&&$('offerMemory').hidden&&$('offerNo').textContent===t('cancelTransfer'),'buffer');
+ $('offerNo').click();eq($('confirm').open,'cancel prompt');$('cancelStop').click();eq(!!offer,'keep upload');
+ $('offerNo').click();$('end').click();await wait();eq(action==='reject'&&!offer&&view.connected,'cancel transfer only');
+ offer={key:'other',name:'Test.zip',size:10485760,offset:0,waiting:true,can_buffer:true};
+ await poll();$('offerNo').click();await wait();eq(!offer&&view.connected&&$('offer').hidden,'decline file only');
  $('recent').click();eq($('recList').children.length===4,'history')
  $('erase').click();$('end').click();await wait();eq(records.length===0,'erase')
  $('remember').click();$('recClose').click()

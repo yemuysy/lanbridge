@@ -43,6 +43,13 @@
  await waitFor(()=>by('message').value==='你好 from browser');
  check(by('editor').open,'paste waits for confirmation');by('send').click();
  await waitFor(()=>by('outbox').textContent.endsWith('1'));
+ const originalRead=Blob.prototype.arrayBuffer;
+ let maxRead=0;
+ Blob.prototype.arrayBuffer=function(){
+  maxRead=Math.max(maxRead,this.size);
+  if(this.size>1048576)throw Error('large read');
+  return originalRead.call(this);
+ };
  const dt=new DataTransfer();
  const originalSend=XMLHttpRequest.prototype.send;
  let dropped=false, resumedAt=-1;
@@ -67,6 +74,13 @@
  XMLHttpRequest.prototype.send=originalSend;
  XMLHttpRequest.prototype.setRequestHeader=originalHeader;
  check(by('list').textContent.includes('测试.txt'),'unicode');
+ const large=new DataTransfer();
+ large.items.add(new File([new Uint8Array(9*1048576+7).fill(91)],'large.bin'));
+ by('pick').files=large.files;by('pick').dispatchEvent(new Event('change'));
+ await waitFor(()=>by('outbox').textContent.endsWith('3')&&!working);
+ check(maxRead===1048576,'bound on upload reads');
+ check(by('list').textContent.includes('large.bin'),'disk upload');
+ Blob.prototype.arrayBuffer=originalRead;
  check(document.body.scrollWidth<=window.innerWidth,'overflow');
  await sleep(450); // Let the loopback fixture verify the bytes before revocation.
  by('stop').click();by('end').click();
