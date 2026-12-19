@@ -21,7 +21,7 @@ const messages={
  renewHint:['立即撤销旧凭证，清空文字和收到的文件。新设备可下载全部已发送文件。请先核对共享内容。','Revoke the old token and clear text and received files. The new peer can access all outgoing files. Review them first.'],
  resume:['继续保存','Resume'],eraseHint:['清空本机设备和传输记录？已保存的文件不受影响。','Clear device and transfer history on this computer? Saved files are kept.'],
  space:['局域网','Local network'],connection:['设备连接','Connection'],transfers:['文件与文字','Transfers'],device:['对端设备','Other device'],
- language:['语言','Language'],auto:['跟随系统','System default'],hide:['隐藏侧栏','Hide sidebar'],show:['显示侧栏','Show sidebar'],
+ language:['语言','Language'],auto:['跟随系统','Follow system'],hide:['隐藏侧栏','Hide sidebar'],show:['显示侧栏','Show sidebar'],
  stop:['断开连接','Disconnect'],close:['关闭','Close'],cancel:['取消','Cancel'],info:['详细信息','Details'],
  idle:['未连接','Not connected'],disabled:['未开启共享','Sharing is off'],waiting:['等待配对','Waiting to pair'],paired:['已连接','Connected'],
  welcome:['连接一台设备','Connect a device'],intro:['让电脑和手机接入同一个可信网络，开启后用浏览器配对。','Use the same trusted network on both devices, then pair in a browser.'],
@@ -76,5 +76,47 @@ const messages={
  failed:['操作未完成，请检查连接后重试。','Could not complete the action. Check the connection and retry.'],
  aborted:['已取消传输。','Transfer cancelled.'],checking:['正在核对文件…','Verifying file…'],processing:['处理中…','Working…'],
  memory:['共用 {used} / 128 MiB','{used} / 128 MiB used'],connectedTo:['已连接到 {address}。','Connected to {address}.'],
- waitingHint:['配对时限','Pairing expires in'],remaining:['会话剩余','Time left'],selectFile:['选择要发送的文件','Select a file to send']
+ waitingHint:['配对时限','Pairing expires in'],remaining:['会话剩余','Time left'],selectFile:['选择要发送的文件','Select a file to send'],
+ diskFull:['磁盘空间或配额不足。请腾出空间或改用其他磁盘。','Out of disk space or quota. Free up space or choose another disk.'],
+ writeDenied:['无法写入该位置。请选择有写入权限的文件夹。','Access denied. Choose a writable folder.'],
+ receiveAgain:['{reason} 请让对方重试，再选择保存位置。','{reason} Ask the sender to retry, then choose a destination again.'],
+ remoteFull:['接收端磁盘空间不足。请等对方腾出空间或准备好其他位置，再重试。','The receiving disk is full. Retry when the host has space or another destination.'],
+ remoteWrite:['接收端无法保存。请等对方准备好可写位置和新文件名后重试。','The host couldn’t save this file. Retry when the host has a writable folder and a new file name.'],
+ settings:['设置…','Settings…'],settingsTitle:['LanBridge 设置','LanBridge Settings'],general:['通用','General'],
+ zh:['简体中文','简体中文'],en:['English','English'],
+ historySave:['本次传输记录未保存。请检查本地存储权限和剩余空间。','Couldn’t save transfer history. Check storage access and available space.'],
+ prefsRead:['无法读取本地偏好。请检查存储权限后重新打开设置。','Can’t read preferences. Check local storage access and reopen Settings.'],
+ prefsSave:['无法保存，已保留原设置。请检查本地存储权限和剩余空间后重试。','Couldn’t save. Previous settings retained. Check storage access and free space, then retry.'],
+ tabOnly:['未能保存语言选择。请检查浏览器存储权限，本次选择仅用于当前页面。','Language applies to this page only. Check browser storage permissions to save your choice.'],
+ updates:['版本与更新','Version & updates'],current:['当前版本','Current version'],latest:['最新稳定版','Latest stable release'],
+ check:['检查更新','Check for updates'],download:['下载并校验','Download & verify'],rollback:['回退上版','Restore previous'],
+ checkingRelease:['正在访问 GitHub…','Contacting GitHub…'],upToDate:['已是最新版本','Up to date'],
+ updateError:['无法检查或启动更新。请检查网络或访问发布页。','Unable to check or start the update. Check your connection or visit Releases.'],
+ onRequest:['仅在你请求检查或下载时连接 GitHub。完整安装包见发布页。','GitHub is contacted only when you check or download. Full packages are on the Releases page.'],
+ portable:['Windows 便携版只更换主程序。请先完成传输，在新窗口核对路径，退出本程序后输入 YES 确认。其他依赖变化请下载完整包。','The Windows portable updater replaces only the executable. Finish transfers, check the path in the new window, quit the app and type YES. Use the full package for dependency changes.'],
+ confirmUpdate:['继续打开版本管理窗口？','Open the version manager?'],started:['请在版本管理窗口继续。','Continue in the version manager window.']
 };
+
+// Keep the existing storage keys. Guests only use the language preference.
+let lang='auto',remember=false,prefsError='';
+function readPreferences(desktop){
+ try{
+  const saved=localStorage.getItem('lang');
+  lang=['zh','en'].includes(saved)?saved:'auto';
+  remember=desktop&&localStorage.getItem('remember')==='true';
+  prefsError='';
+ }catch{
+  remember=false;
+  prefsError='prefsRead';
+ }
+}
+function savePreference(key,value){
+ try{
+  localStorage.setItem(key,String(value));
+  if(key==='lang')lang=value;
+  if(key==='remember')remember=value;
+  prefsError='';
+ }catch{prefsError='prefsSave'}
+}
+const zh=()=>lang==='zh'||(lang==='auto'&&/^zh/i.test(navigator.language));
+const t=(key,args={})=>(messages[key]?.[zh()?0:1]||key).replace(/\{(\w+)\}/g,(_,k)=>String(args[k]??''));

@@ -90,7 +90,24 @@ struct Peer {
     ip: Ipv4Addr,
     token: String,
 }
+fn save_error(error: std::io::Error) -> &'static str {
+    use std::io::ErrorKind::*;
+    // Quota, delayed allocation and read-only mounts can fail after creation.
+    #[cfg(windows)]
+    match error.raw_os_error() {
+        Some(39 | 112 | 1295) => return "diskFull",
+        Some(19) => return "writeDenied",
+        _ => {}
+    }
+    match error.kind() {
+        StorageFull | QuotaExceeded => "diskFull",
+        PermissionDenied | ReadOnlyFilesystem => "writeDenied",
+        AlreadyExists => "exists",
+        _ => "write",
+    }
+}
 struct Room {
+    receive_error: Option<&'static str>,
     started: Instant,
     code: String,
     peer: Option<Peer>,
@@ -141,6 +158,9 @@ impl Room {
         if !self.has_room(data.len()) {
             return Err("full");
         }
+        if file && guest {
+            self.receive_error = None;
+        }
         self.seq += 1;
         let meta = Item {
             id: self.seq,
@@ -170,6 +190,7 @@ impl Room {
                 .saturating_sub(self.started.elapsed())
                 .as_secs(),
             offer: None,
+            receive_error: None,
             items: self.entries.iter().rev().map(|e| e.meta.clone()).collect(),
         }
     }
@@ -183,6 +204,8 @@ pub struct View {
     pub items: Vec<Item>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offer: Option<Offer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receive_error: Option<&'static str>,
 }
 #[derive(Serialize)]
 pub struct Welcome {
@@ -271,6 +294,7 @@ impl Session {
                 peer: None,
                 pending: None,
                 incoming: None,
+                receive_error: None,
                 completed: None,
                 failed: 0,
                 entries: vec![],
@@ -327,6 +351,7 @@ impl Session {
             r.entries.clear();
             r.incoming = None;
             r.completed = None;
+            r.receive_error = None;
             r.code.clear();
         }
         self.stop.send_replace(true);
@@ -342,6 +367,7 @@ impl Session {
         r.peer = None;
         r.incoming = None;
         r.completed = None;
+        r.receive_error = None;
         r.code = pin.clone();
         r.failed = 0;
         r.started = Instant::now();
@@ -372,6 +398,7 @@ impl Session {
         let r = self.lock()?;
         let mut v = r.snapshot();
         v.offer = r.offer();
+        v.receive_error = r.receive_error;
         Ok(v)
     }
     pub fn send_text(&self, text: String) -> Result<Item> {
@@ -415,19 +442,23 @@ impl Session {
         if !meta.file || !meta.guest {
             return Err("invalid");
         }
-        if p.exists() {
+        if p.try_exists().map_err(save_error)? {
             return Err("exists");
         }
         if digest(&data) != meta.digest {
             return Err("hash");
         }
         let mut tmp =
-            tempfile::NamedTempFile::new_in(p.parent().ok_or("write")?).map_err(|_| "write")?;
+            tempfile::NamedTempFile::new_in(p.parent().ok_or("write")?).map_err(save_error)?;
         tmp.write_all(&data)
             .and_then(|_| tmp.as_file().sync_all())
-            .map_err(|_| "write")?;
-        self.read(id)?;
-        tmp.persist_noclobber(p).map_err(|_| "write")?;
+            .map_err(save_error)?;
+        // Revalidate after I/O and serialize publication with removal and stop.
+        let r = self.lock()?;
+        if !r.entries.iter().any(|e| e.meta.id == id && !e.meta.saved) {
+            return Err("removed");
+        }
+        tmp.persist_noclobber(p).map_err(|e| save_error(e.error))?;
         Ok(())
     }
     pub fn remove(&self, id: u64) -> Result<()> {
@@ -1295,6 +1326,12 @@ mod tests {
         assert!(item.guest && !item.saved);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("received.bin");
+        assert_eq!(
+            s.save(item.id, &dir.path().join("absent/fail.bin")),
+            Err("write")
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert_eq!(s.read(item.id).unwrap().1.as_ref(), data);
         s.save(item.id, &path).unwrap();
         assert!(s.save(item.id, &path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), data);
@@ -1338,6 +1375,95 @@ mod tests {
         s.remove(id).unwrap();
         assert!(s.view().unwrap().offer.unwrap().can_buffer);
         s.decline_file(&o.key).unwrap();
+        s.end();
+    }
+    #[test]
+    fn disk_error_categories() {
+        use std::io::ErrorKind::*;
+        for (kind, code) in [
+            (AlreadyExists, "exists"),
+            (StorageFull, "diskFull"),
+            (QuotaExceeded, "diskFull"),
+            (PermissionDenied, "writeDenied"),
+            (ReadOnlyFilesystem, "writeDenied"),
+            (NotFound, "write"),
+        ] {
+            assert_eq!(save_error(kind.into()), code);
+        }
+        #[cfg(target_os = "linux")]
+        let raw = [
+            (28, "diskFull"),
+            (122, "diskFull"),
+            (13, "writeDenied"),
+            (30, "writeDenied"),
+        ];
+        #[cfg(windows)]
+        let raw = [
+            (39, "diskFull"),
+            (112, "diskFull"),
+            (1295, "diskFull"),
+            (5, "writeDenied"),
+            (19, "writeDenied"),
+        ];
+        #[cfg(any(target_os = "linux", windows))]
+        for (n, code) in raw {
+            assert_eq!(save_error(std::io::Error::from_raw_os_error(n)), code);
+        }
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disk_failures_drop_partial_release_budget_and_require_new_consent() {
+        let (s, w) = local().await;
+        let t = pair(&s, &w);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("safe.bin");
+        let data = vec![42; BIG];
+        let spec = manifest(23, BIG, &digest(&data));
+        for (fault, code) in [
+            (parts::Fault::PartialWrite, "diskFull"),
+            (parts::Fault::Sync, "diskFull"),
+            (parts::Fault::Publish, "writeDenied"),
+        ] {
+            assert_eq!(offer(&w, &t, &spec)["waiting"], true);
+            let key = s.view().unwrap().offer.unwrap().key;
+            assert_eq!(
+                s.receive_to(&key, &dir.path().join("absent/none")),
+                Err("write")
+            );
+            assert!(s.view().unwrap().offer.unwrap().waiting);
+            s.receive_to(&key, &target).unwrap();
+            assert_eq!(post_chunk(&w, &t, 23, 0, &data[..CHUNK])["offset"], CHUNK);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            s.lock().unwrap().incoming.as_mut().unwrap().inject(fault);
+            let mut reply = Value::Null;
+            for pos in (CHUNK..BIG).step_by(CHUNK) {
+                reply = post_chunk(&w, &t, 23, pos, &data[pos..(pos + CHUNK).min(BIG)]);
+                if reply.get("error").is_some() {
+                    break;
+                }
+            }
+            assert_eq!(reply, json!({"error":code}));
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+            let host = s.view().unwrap();
+            assert!(host.connected && host.offer.is_none() && host.items.is_empty());
+            assert_eq!(host.receive_error, Some(code));
+            assert!(s.lock().unwrap().has_room(MAX_TOTAL));
+            let (_, body) = request(&w, "GET", "/items", &t, "", b"");
+            assert!(serde_json::from_slice::<Value>(&body)
+                .unwrap()
+                .get("receive_error")
+                .is_none());
+            assert_eq!(offer(&w, &t, &spec)["waiting"], true);
+            let fresh = s.view().unwrap();
+            assert!(fresh.receive_error.is_none());
+            assert_eq!(fresh.offer.unwrap().offset, 0);
+            assert_eq!(s.receive_to(&key, &target), Err("removed"));
+            assert_eq!(post_chunk(&w, &t, 23, 0, b"x")["error"], "awaitHost");
+        }
+        let key = s.view().unwrap().offer.unwrap().key;
+        s.receive_to(&key, &target).unwrap();
+        assert_eq!(stream_to_end(&w, &t, 23, &data, 0)["offset"], BIG);
+        assert_eq!(std::fs::read(&target).unwrap(), data);
+        assert_eq!(s.view().unwrap().items.len(), 1);
         s.end();
     }
 }

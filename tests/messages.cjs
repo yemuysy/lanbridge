@@ -9,10 +9,16 @@ for(const [id,pair] of Object.entries(messages)){
     const slots=s=>(s.match(/\{[a-z]+\}/gi)||[]).sort();
     assert.deepEqual(slots(pair[0]),slots(pair[1]),id);
 }
-for(const m of (src('index.html')+src('app.js')).matchAll(/(?:data-t="|[^\w]t\(')(\w+)/g)){
+for(const m of (src('index.html')+src('app.js')+src('settings.js')).matchAll(/(?:data-t="|[^\w]t\(')(\w+)/g)){
     assert.ok(messages[m[1]],m[1]);
 }
 console.log(Object.keys(messages).length,'EN + zh-CN');
 for (const m of src('app.js').matchAll(/\$\('([^']+)'\)/g)) {
     assert.ok(src('index.html').includes('id="'+m[1]+'"'),m[1]);
+}
+for (const m of src('settings.js').matchAll(/add\(\w+(?:\.body)?, '[a-z0-9]+', '(\w+)'/g)) {
+    assert.ok(messages[m[1]],m[1]);
+}
+for (const key of ['diskFull','writeDenied','remoteFull','remoteWrite','prefsRead','prefsSave','tabOnly','checkingRelease','updateError','upToDate','receiveAgain']) {
+    assert.ok(messages[key],key);
 }

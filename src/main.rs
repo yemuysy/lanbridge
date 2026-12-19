@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(target_os = "macos")]
+mod settings_menu;
 mod versions;
 use lanbridge::{Item, Network, Result, Session, View, Welcome};
 use std::{net::Ipv4Addr, sync::Mutex};
@@ -126,9 +128,26 @@ async fn discover(ip: Ipv4Addr) -> Result<Vec<String>> {
     lanbridge::discover(ip).await
 }
 fn main() {
-    tauri::Builder::default()
-        .manage(Manager::default())
+    let builder = tauri::Builder::default().manage(Manager::default());
+    #[cfg(target_os = "macos")]
+    let builder = builder.setup(|app| {
+        settings_menu::install(app)?;
+        Ok(())
+    });
+    builder
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                use tauri::Manager as _;
+                let _ = stop(window.state::<Manager>());
+            }
+            #[cfg(target_os = "macos")]
+            settings_menu::cleanup(window, event);
+        })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            settings_menu::settings_language,
+            #[cfg(target_os = "macos")]
+            settings_menu::dismiss_settings,
             versions::release_info,
             versions::release_task,
             networks,

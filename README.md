@@ -24,6 +24,14 @@ Desktop and mobile browser views shown with sample data.
 
 <!-- /gallery -->
 
+## Settings
+
+![Language, transfer history and updates](docs/screenshots/en/settings.png)
+
+- Open **Settings…** in the desktop sidebar or press **Ctrl+,** on Windows and Linux. On macOS choose **LanBridge → Settings…** or press **⌘,**. Press Escape to return to your task. In the guest browser, use the language menu at the top.
+- Choose **Follow system**, **简体中文** or **English**. Desktop preferences apply immediately. Existing language choices and history stay in place. If the app cannot save a change, check local storage permissions and free space, then try again. Browser language applies to the current page when storage is unavailable.
+- **Keep addresses and transfer history** is off by default. It saves time, direction, IP and size for up to 50 shares on this computer. Turning it off stops new records. Review or clear existing records in **Devices & history**. Sharing, nearby visibility, pairing and saving files still require your decisions each time.
+
 ## Pair and share
 
 1. Windows requires the WebView2 runtime. Extract the full portable archive. Use the same trusted private IPv4 subnet on both devices. Select a reachable address and click **Start sharing**. Nothing listens by default. Use `127.0.0.1` for local testing only.
@@ -40,6 +48,7 @@ Desktop and mobile browser views shown with sample data.
 - For files over 8 MiB, the desktop app shows the file name and size first. Choose **Save As…**, **Keep in Memory** or **Decline File**. Closing the save dialog returns to these choices. The sender can cancel while waiting.
 - After you choose a destination, LanBridge writes chunks to a temporary file in that directory. It checks the full SHA-256 digest and reads the file back before publishing it under the chosen name. Existing files are never overwritten, even if one appears during the transfer. Choose another name if needed.
 - **Keep in Memory** holds the file for this session. Save it from **Received** before disconnecting. Incoming files can occupy up to 64 MiB of staging memory in total. When the buffer is full, chunked uploads wait for a save destination or a decline. If a direct small upload fails, remove saved items from the desktop list and retry.
+- If the destination is full, over quota or read-only, free up space or choose a writable folder. If the save dialog has just returned to the offer, choose another destination there. If a write fails during transfer, the host drops the partial file and keeps the session open. In the same tab, the sender can choose **Resume upload** to restart from byte zero. Choose a destination again on the host. A failed save from memory leaves the item in **Received** for another attempt before disconnecting.
 - Canceling reception or disconnecting clears unfinished uploads. Saved copies remain in place. An unexpected app termination may leave a temporary file in the destination directory.
 
 ## Resume after an interruption
@@ -59,16 +68,18 @@ Use stable Rust and the platform prerequisites for Tauri 2. Linux requires GTK 3
 ~~~sh
 cargo test --no-default-features --locked
 node --check ui/app.js
+node --check ui/settings.js
+node scripts/check.cjs
 node tests/messages.cjs
 cargo build --release --locked
 ~~~
 
-Tests use loopback and disposable files only. The restricted examples/loopback.rs fixture is for browser tests using synthetic data. tests/desktop.js mocks desktop APIs. Never run these scripts against a real session. The browser uses a local copy of js-sha256 0.11.1 under the license in THIRD-PARTY.txt.
+Tests use loopback and disposable files only. Test builds simulate out-of-space, quota and permission failures without filling a drive. The restricted examples/loopback.rs fixture is for browser tests using synthetic data. tests/desktop.js mocks desktop APIs. Never run these scripts against a real session. The browser uses a local copy of js-sha256 0.11.1 under the license in THIRD-PARTY.txt.
 
 ## Updates and recovery
 
-Open **Version & updates** in the sidebar to check stable releases on demand. The Windows x64 portable updater checks the archive against the SHA-256 digest published by GitHub. The digest is not a code signature. Finish active tasks, close the app, check the destination and type YES to replace the executable. Extract a full release separately when dependencies change.
+In **Settings… → Version & updates**, choose **Check for updates** to contact GitHub on demand. The Windows x64 portable updater checks the archive against the SHA-256 digest published by GitHub. The digest is not a code signature. Finish active tasks, close the app, check the destination and type YES to replace the executable. Extract a full release separately when dependencies change.
 
-The previous executable is kept under Versions. Select Restore previous in the version dialog. If startup fails, exit all instances, save the current executable separately and copy the desired version back under its original filename. Rollback covers the main binary only. User files and settings are separate. No rollback exists on a fresh install.
+The previous executable is kept under Versions. Select **Restore previous** in Settings. If startup fails, exit all instances, save the current executable separately and copy the desired version back under its original filename. Rollback covers the main binary only. User files and settings are separate. No rollback exists on a fresh install.
 
 Main branch builds produce test packages. Push a matching vX.Y.Z tag to publish after required checks pass. Windows packages are unsigned. macOS packages use ad hoc signing without notarization.

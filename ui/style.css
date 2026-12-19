@@ -37,8 +37,7 @@ nav p{padding:6px 10px;font-size:12px;color:var(--muted)}
 footer{margin-top:auto;padding:16px 9px 0}
 footer label{display:flex;gap:8px;font-size:13px;align-items:center;margin-bottom:9px}
 select{border:1px solid var(--line);background:var(--body);border-radius:7px;width:100%;font-size:13px;padding:6px}
-.version,.bottom,#status,.crumb{font-size:12px;color:var(--muted)}
-.version{margin-top:14px;display:flex;justify-content:space-between}
+.bottom,#status,.crumb{font-size:12px;color:var(--muted)}
 main{flex:1;min-width:0;display:flex;flex-direction:column;padding:20px 24px 0}
 header,.actions,.toolbar,.bottom,#status,.crumb{display:flex;align-items:center}
 header,.toolbar,.bottom{justify-content:space-between}header{gap:12px}.actions{gap:8px;justify-content:flex-end}
@@ -183,7 +182,7 @@ textarea{width:100%;resize:vertical;min-height:115px;max-height:45vh;padding:10p
 @media(max-height:620px){.devices{height:77px;width:185px;margin:0}.setup{gap:7px}.center{padding-block:15px}}
 body.guest{min-width:0;min-height:0;display:flex;flex-direction:column;height:100dvh}
 .guest #sidebar{display:flex;flex-direction:row;align-items:center;width:100%;padding:12px 18px;justify-content:space-between;background:var(--body);border:none;border-bottom:1px solid var(--line)}
-.guest nav,.guest footer label,.guest .version,.guest #collapse,.guest:not(.paired) header,.guest .intro{display:none}
+.guest nav,.guest footer label,.guest #collapse,.guest:not(.paired) header,.guest .intro{display:none}
 .guest .brand{margin:0;font-size:18px}
 .guest footer{padding:0;margin:0}
 .guest #lang{width:auto;max-width:138px}
@@ -209,14 +208,7 @@ body.guest{min-width:0;min-height:0;display:flex;flex-direction:column;height:10
  .guest #empty{min-height:125px}
 }
 
-#versionButton{display:block;margin:6px auto 0;padding:4px 7px;min-height:23px;border:none;font:inherit;font-size:12px;color:var(--accent,#1564c8);border-radius:6px;background:transparent;cursor:pointer}
-#releaseWindow{color:CanvasText;background:Canvas;border:1px solid GrayText;border-radius:15px;padding:23px;width:min(470px,85vw);max-height:85vh;overflow:auto}
-#releaseWindow p,#releaseWindow code{font-size:13px;line-height:1.55;display:block;white-space:pre-line;max-height:155px;overflow:auto;overflow-wrap:anywhere;margin:12px 0;color:inherit;user-select:text}
-#releaseWindow button{color:ButtonText;background:ButtonFace;padding:6px 11px;margin:4px 7px 4px 0;font-size:13px;border-radius:9px;cursor:pointer;border:1px solid GrayText}
-#releaseWindow::backdrop{background:#080a1f55}
-
 #records{width:min(590px,90vw)}
-#records label{display:flex;gap:7px;align-items:center;margin:15px 0}
 #remember{width:16px;height:16px;accent-color:var(--accent)}
 #recList{max-height:40vh;overflow:auto;margin:12px 0}
 #recList p{font-size:13px;padding:7px 0}
@@ -256,3 +248,28 @@ main{overflow-y:auto}
 #offer:not([hidden])~#connected{min-height:260px}
 #progress #percent{white-space:normal;overflow-wrap:anywhere;flex-shrink:1;min-width:0}
 #progress progress{min-width:40px}
+
+#receiveError{flex:none;margin:12px 20px 0;padding:12px;font-size:13px;line-height:1.5;color:var(--warn);background:var(--sub);border-radius:10px}
+body:not(.guest) footer{padding:12px 0 0;border-top:1px solid var(--line)}
+#openSettings::after{content:attr(data-shortcut);font-size:12px;color:var(--muted);margin-left:auto}
+body.preferences{display:block;min-width:0;min-height:0}
+#settings{display:flex;flex-direction:column;align-items:stretch;flex:none;padding:22px 26px;overflow:auto;overflow-wrap:anywhere}
+dialog#settings{width:min(520px,95vw);max-height:calc(100dvh - 32px)}
+dialog#settings:not([open]){display:none}
+main#settings{height:100dvh}
+#settings>*{flex-shrink:0}
+#settings h1{font-size:19px;white-space:normal}
+#settings h2{font-size:14px;letter-spacing:0;margin:18px 0 6px;color:var(--muted)}
+#settings .row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-height:38px;font-size:14px}
+#settings .row+.row{border-top:1px solid var(--line);margin-top:4px;padding-top:4px}
+#settings label{margin:0;font-size:14px;cursor:pointer}
+#settings select{width:auto;max-width:100%;min-width:min(130px,100%)}
+#settings p,#settings code{font-size:13px;line-height:1.5;margin:4px 0}
+#settings code{user-select:all;font-size:12px}
+#settings p:empty{display:none}
+#settings .danger{color:var(--warn)}
+#settings .tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 8px}
+#settings .updateStatus{white-space:pre-line;max-height:22vh;overflow:auto;user-select:text}
+#settings .closeSettings{align-self:flex-end;margin-top:16px;min-width:86px}
+#settings button{white-space:normal;min-height:34px;height:auto}
+@media(max-width:450px){#settings{padding:18px}}

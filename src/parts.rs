@@ -36,7 +36,15 @@ enum Sink {
     Writing,
     Rejected,
 }
+#[cfg(test)]
+pub(super) enum Fault {
+    PartialWrite,
+    Sync,
+    Publish,
+}
 struct Staged {
+    #[cfg(test)]
+    fault: Option<Fault>,
     file: NamedTempFile,
     target: PathBuf,
     hash: Sha256,
@@ -46,18 +54,27 @@ impl Staged {
         if !path.is_absolute() || path.file_name().is_none() {
             return Err("write");
         }
-        if path.try_exists().map_err(|_| "write")? {
+        if path.try_exists().map_err(save_error)? {
             return Err("exists");
         }
-        let file = NamedTempFile::new_in(path.parent().ok_or("write")?).map_err(|_| "write")?;
+        let file = NamedTempFile::new_in(path.parent().ok_or("write")?).map_err(save_error)?;
         Ok(Self {
             file,
             target: path.to_owned(),
             hash: Sha256::new(),
+            #[cfg(test)]
+            fault: None,
         })
     }
     fn push(&mut self, body: &[u8]) -> Result<()> {
-        self.file.write_all(body).map_err(|_| "write")?;
+        #[cfg(test)]
+        if matches!(self.fault, Some(Fault::PartialWrite)) {
+            self.file
+                .write_all(&body[..body.len() / 2])
+                .map_err(save_error)?;
+            return Err(save_error(std::io::ErrorKind::StorageFull.into()));
+        }
+        self.file.write_all(body).map_err(save_error)?;
         self.hash.update(body);
         Ok(())
     }
@@ -65,7 +82,11 @@ impl Staged {
         if hex(&self.hash.clone().finalize()) != spec.digest {
             return Err("hash");
         }
-        self.file.as_file().sync_all().map_err(|_| "write")?;
+        #[cfg(test)]
+        if matches!(self.fault, Some(Fault::Sync)) {
+            return Err(save_error(std::io::ErrorKind::QuotaExceeded.into()));
+        }
+        self.file.as_file().sync_all().map_err(save_error)?;
         self.file.rewind().map_err(|_| "read")?;
         let mut buf = vec![0u8; 128 * 1024];
         let mut hash = Sha256::new();
@@ -87,17 +108,24 @@ impl Staged {
         Ok(())
     }
     fn publish(self) -> Result<()> {
-        self.file.persist_noclobber(self.target).map_err(|e| {
-            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
-                "exists"
-            } else {
-                "write"
-            }
-        })?;
+        #[cfg(test)]
+        if matches!(self.fault, Some(Fault::Publish)) {
+            return Err(save_error(std::io::ErrorKind::PermissionDenied.into()));
+        }
+        self.file
+            .persist_noclobber(self.target)
+            .map_err(|e| save_error(e.error))?;
         Ok(())
     }
 }
 impl Pending {
+    #[cfg(test)]
+    pub(super) fn inject(&mut self, fault: Fault) {
+        let Sink::Disk(file) = &mut self.sink else {
+            panic!("expected disk sink")
+        };
+        file.fault = Some(fault);
+    }
     pub(super) fn reserve(&self) -> usize {
         if matches!(self.sink, Sink::Rejected) {
             0
@@ -240,6 +268,7 @@ pub(super) async fn resume(
     } else {
         Sink::Memory(Vec::with_capacity(spec.size))
     };
+    r.receive_error = None;
     r.incoming = Some(Pending {
         spec,
         key: format!("{:032x}", rand::random::<u128>()),
@@ -320,6 +349,7 @@ fn process(s: &Session, headers: &HeaderMap, body: Bytes) -> Result<usize> {
         Ok(s) => s,
         Err(e) => {
             r.incoming = None;
+            r.receive_error = Some(e);
             return Err(e);
         }
     };
@@ -335,7 +365,7 @@ fn process(s: &Session, headers: &HeaderMap, body: Bytes) -> Result<usize> {
     }
     let (content, saved) = match sink {
         Sink::Disk(file) => {
-            file.publish()?;
+            file.publish().inspect_err(|e| r.receive_error = Some(*e))?;
             (Bytes::new(), true)
         }
         Sink::Memory(bytes) => (bytes.into(), false),
