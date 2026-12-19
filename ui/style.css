@@ -228,9 +228,16 @@ main{overflow-y:auto}
 #wait .setup{gap:6px}
 #wait #qr{max-height:min(184px,27vh)}
 #start .devices{height:90px;margin:0}
-#peers{margin:18px 0;font-size:14px;max-height:36vh;overflow:auto}
+#nearby{width:min(548px,calc(100vw - 32px));max-height:calc(100dvh - 32px)}
+#nearby>p{line-height:1.5;font-size:13px;color:var(--muted)}
+#nearby>p[hidden],#peers:empty{display:none}
+#peers{margin:14px 0;padding:0;font-size:14px;max-height:36vh;overflow:auto}
+#peers .pairPeer{color:var(--accent);flex:none;font-weight:550}
+#peers .iconButton{flex:none}
+#nearby .actions{flex-wrap:wrap}
 .nearRow{justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)}
-.nearRow code{user-select:text;overflow-wrap:anywhere}
+.nearRow code{user-select:text;overflow-wrap:anywhere;flex:1;min-width:0;margin:0;font-size:13px}
+@media(max-width:525px){.nearRow{flex-wrap:wrap}.nearRow code{flex-basis:100%}}
 #retryBar{padding:8px 0 14px;font-size:13px}
 #retryName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #paste{margin-right:auto}

@@ -19,6 +19,6 @@ for (const m of src('app.js').matchAll(/\$\('([^']+)'\)/g)) {
 for (const m of src('settings.js').matchAll(/add\(\w+(?:\.body)?, '[a-z0-9]+', '(\w+)'/g)) {
     assert.ok(messages[m[1]],m[1]);
 }
-for (const key of ['diskFull','writeDenied','remoteFull','remoteWrite','prefsRead','prefsSave','tabOnly','checkingRelease','updateError','upToDate','receiveAgain']) {
+for (const key of ['diskFull','writeDenied','remoteFull','remoteWrite','prefsRead','prefsSave','tabOnly','checkingRelease','updateError','upToDate','receiveAgain','pairInBrowser','openingPeer','openedPeer','peerExpired','openFailed','discoverNote','discoveryFailed','noPeers','searching']) {
     assert.ok(messages[key],key);
 }

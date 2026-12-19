@@ -1,6 +1,6 @@
 [package]
 name = "lanbridge"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 license = "MIT"
 description = "Temporary local device transfer sessions"
@@ -23,6 +23,9 @@ rand = "0.9"
 sha2 = "0.11"
 tempfile = "3"
 percent-encoding = "2"
+socket2 = { version = "0.6", features = ["all"] }
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 [build-dependencies]
 tauri-build = { version = "2", optional = true }
 [profile.release]

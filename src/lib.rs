@@ -1,4 +1,6 @@
 mod nearby;
+mod peer_picker;
+pub use peer_picker::{Discovery, PeerPicker};
 mod parts;
 pub use nearby::discover;
 pub use parts::Offer;
@@ -37,32 +39,51 @@ const MAX_TEXT: usize = 32 * 1024;
 const LIFE: Duration = Duration::from_secs(1800);
 const PAIR_TIME: Duration = Duration::from_secs(300);
 
-#[derive(Clone, Serialize, Debug)]
+#[derive(Clone, Serialize, Debug, PartialEq, Eq)]
 pub struct Network {
     pub ip: Ipv4Addr,
     pub name: String,
     #[serde(skip)]
     mask: Ipv4Addr,
+    // Internal discovery identity. Do not include adapter identifiers in the UI.
+    #[serde(skip)]
+    interface: Option<u32>,
+}
+// The selector identifies its row by IP. If different interfaces expose
+// that same IP, keep the existing manual host option but disable discovery.
+fn unique_addresses(rows: &mut Vec<Network>) {
+    rows.sort_by_key(|r| (r.ip.octets()[0] != 192, r.ip));
+    rows.dedup_by(|duplicate, first| {
+        if first.ip != duplicate.ip {
+            return false;
+        }
+        if first != duplicate {
+            first.interface = None;
+        }
+        true
+    });
 }
 pub fn networks() -> Result<Vec<Network>> {
     let mut rows = Vec::new();
     for nic in if_addrs::get_if_addrs().map_err(|_| "noNetwork")? {
+        let active = nic.is_oper_up();
         if let IfAddr::V4(a) = nic.addr {
             if a.ip.is_private() && !a.netmask.is_unspecified() {
                 rows.push(Network {
                     ip: a.ip,
                     name: nic.name,
                     mask: a.netmask,
+                    interface: nic.index.filter(|&i| active && i != 0),
                 });
             }
         }
     }
-    rows.sort_by_key(|r| (r.ip.octets()[0] != 192, r.ip));
-    rows.dedup_by_key(|r| r.ip);
+    unique_addresses(&mut rows);
     rows.push(Network {
         ip: Ipv4Addr::LOCALHOST,
         mask: Ipv4Addr::new(255, 255, 255, 255),
         name: "loopback".into(),
+        interface: None,
     });
     Ok(rows)
 }

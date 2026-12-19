@@ -124,11 +124,90 @@ fn approve(code: String, m: tauri::State<'_, Manager>) -> Result<()> {
     m.active()?.approve(&code)
 }
 #[tauri::command]
-async fn discover(ip: Ipv4Addr) -> Result<Vec<String>> {
-    lanbridge::discover(ip).await
+async fn discover(
+    ip: Ipv4Addr,
+    peers: tauri::State<'_, lanbridge::PeerPicker>,
+    window: tauri::WebviewWindow,
+) -> Result<lanbridge::Discovery> {
+    if window.label() != "main" {
+        return Err("discoveryFailed");
+    }
+    peers.scan(ip).await
+}
+#[tauri::command]
+fn discard_peers(
+    batch: u32,
+    peers: tauri::State<'_, lanbridge::PeerPicker>,
+    window: tauri::WebviewWindow,
+) {
+    if window.label() == "main" {
+        peers.discard(batch);
+    }
+}
+#[tauri::command]
+async fn open_peer(
+    batch: u32,
+    index: usize,
+    peers: tauri::State<'_, lanbridge::PeerPicker>,
+    window: tauri::WebviewWindow,
+) -> Result<()> {
+    if window.label() != "main" {
+        return Err("peerExpired");
+    }
+    let picker = peers.inner().clone();
+    background(move || open_pairing_page(&picker.select(batch, index)?)).await
+}
+
+#[cfg(windows)]
+fn open_pairing_page(url: &str) -> Result<()> {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            op: *const u16,
+            file: *const u16,
+            params: *const u16,
+            dir: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let encoded = url.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let null = std::ptr::null();
+    // SAFETY: the terminated string lives through the call. It contains a
+    // numeric HTTPS origin selected by the Rust discovery cache, no arguments.
+    let result = unsafe { ShellExecuteW(0, null, encoded.as_ptr(), null, null, 1) };
+    if result <= 32 {
+        Err("openFailed")
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn open_pairing_page(url: &str) -> Result<()> {
+    use std::process::{Command, Stdio};
+    let opener = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "/usr/bin/xdg-open"
+    };
+    let status = Command::new(opener)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| "openFailed")?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("openFailed")
+    }
 }
 fn main() {
-    let builder = tauri::Builder::default().manage(Manager::default());
+    let builder = tauri::Builder::default()
+        .manage(Manager::default())
+        .manage(lanbridge::PeerPicker::default());
     #[cfg(target_os = "macos")]
     let builder = builder.setup(|app| {
         settings_menu::install(app)?;
@@ -152,6 +231,8 @@ fn main() {
             versions::release_task,
             networks,
             discover,
+            discard_peers,
+            open_peer,
             approve,
             renew,
             begin,

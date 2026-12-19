@@ -129,7 +129,8 @@
 </main>
 <dialog id="nearby" aria-labelledby="nearbyTitle">
  <h2 id="nearbyTitle" data-t="discover"></h2><p data-t="discoverNote"></p>
- <div id="peers" role="status"></div>
+ <ul id="peers" aria-labelledby="nearbyTitle"></ul>
+ <p id="peerNotice" role="status" hidden></p>
  <div class="actions"><button id="scanAgain" class="plain" data-t="searchAgain"></button><button class="primary" id="nearClose" data-t="close"></button></div>
 </dialog>
 <dialog id="records" aria-labelledby="recordsTitle">

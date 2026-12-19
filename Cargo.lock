@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "lanbridge"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "axum",
  "if-addrs",
@@ -1665,12 +1665,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "socket2",
  "tauri",
  "tauri-build",
  "tempfile",
  "time",
  "tokio",
  "tokio-rustls",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

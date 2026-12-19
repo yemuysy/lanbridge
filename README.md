@@ -24,6 +24,14 @@ Desktop and mobile browser views shown with sample data.
 
 <!-- /gallery -->
 
+## Choose a nearby device
+
+![Two sample addresses with Pair in browser and Copy buttons](docs/screenshots/en/nearby.png)
+
+On the receiving computer, select the network that connects both devices and choose **Find nearby devices**. Compare the address with the host screen. **Pair in browser** asks the system to open the selected HTTPS address. The browser request contains no pairing code. You still need to verify the certificate and approve the connection as described below.
+
+Up to 32 unverified results are available for 30 seconds after a search. Each search allows one browser launch attempt. Close the list or search again to discard the results. If the browser fails to open, copy the matching address. If the network changes or the host restarts, search again even if the address looks the same. An unavailable adapter or overlapping local subnets can prevent discovery. In that case use the host’s QR code or manually enter its address.
+
 ## Settings
 
 ![Language, transfer history and updates](docs/screenshots/en/settings.png)
@@ -35,7 +43,7 @@ Desktop and mobile browser views shown with sample data.
 ## Pair and share
 
 1. Windows requires the WebView2 runtime. Extract the full portable archive. Use the same trusted private IPv4 subnet on both devices. Select a reachable address and click **Start sharing**. Nothing listens by default. Use `127.0.0.1` for local testing only.
-2. **Optional discovery.** When enabled, the host broadcasts a protocol identifier and HTTPS port on the selected subnet while waiting for the first pairing request. On another computer, **Find nearby devices** listens on UDP 46739 for about three seconds. Copy an address into a browser or scan the QR code on a phone. Announcements contain no pairing codes and are unauthenticated. Never rely on them for identity. Check the adapter and wireless isolation if discovery fails. LanBridge does not modify firewall settings.
+2. **Optional discovery.** If enabled, the host broadcasts only a protocol identifier and HTTPS port on the selected subnet while waiting for the first pairing request. The other desktop listens on UDP 46739 for about three seconds when you search. Broadcasts are unauthenticated. Check the network adapter and wireless isolation if discovery fails. LanBridge does not change firewall settings. On Linux, opening a browser requires `/usr/bin/xdg-open`.
 3. **Verify the certificate first.** Each new host session generates a temporary self-signed certificate in memory. The transfer uses TLS 1.3. Browsers may show a trust warning. Compare the full SHA-256 fingerprint in the browser’s certificate details with the host display. Stop if the fingerprint is unavailable, differs or the device is unfamiliar. Do not install a root certificate, disable security checks or expose the port to the internet.
 4. Enter the six-digit code or scan to fill it in. Keep the QR code private. The invitation accepts one device and expires after five minutes or five incorrect attempts. Compare the new confirmation code on both screens. The host must approve before the guest can see or transfer shared items. Matching codes alone cannot verify the certificate.
 5. Selecting a file starts preparing the transfer. Large uploads may need approval on the receiving computer. For text, paste from the clipboard and review before sending. Paste manually if permission is unavailable. LanBridge never reads the clipboard in the background. Open **Received** to save files or copy text. The info button shows SHA-256. Removal cannot recall data already transferred.
@@ -72,6 +80,12 @@ node --check ui/settings.js
 node scripts/check.cjs
 node tests/messages.cjs
 cargo build --release --locked
+~~~
+
+Optional loopback test for the UDP adapter filter. It uses only temporary ports on 127.0.0.1 and requires an active loopback interface.
+
+~~~sh
+cargo test --locked --no-default-features --lib -- --ignored --exact nearby::tests::loopback_adapter_socket
 ~~~
 
 Tests use loopback and disposable files only. Test builds simulate out-of-space, quota and permission failures without filling a drive. The restricted examples/loopback.rs fixture is for browser tests using synthetic data. tests/desktop.js mocks desktop APIs. Never run these scripts against a real session. The browser uses a local copy of js-sha256 0.11.1 under the license in THIRD-PARTY.txt.
